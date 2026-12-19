@@ -287,41 +287,6 @@ Treat that extracted text as content you can inspect. Answer the user's question
 """
 
 
-def _get_api_key():
-    if os.environ.get("GROQ_API_KEY"):
-        return os.environ["GROQ_API_KEY"].strip()
-    if os.path.exists(LOCAL_KEYFILE):
-        try:
-            return open(LOCAL_KEYFILE, encoding="utf-8").read().strip()
-        except Exception:
-            pass
-    if os.path.exists(LOCAL_ENV):
-        try:
-            with open(LOCAL_ENV, encoding="utf-8") as f:
-                for line in f:
-                    if line.startswith("GROQ_API_KEY="):
-                        return line.split("=", 1)[1].strip()
-        except Exception:
-            pass
-    if os.path.exists(KEYFILE):
-        try:
-            return open(KEYFILE, encoding="utf-8").read().strip()
-        except Exception:
-            pass
-    return None
-
-
-def _normalize_text(text):
-    if not text:
-        return ""
-    replacements = {
-        '\u202f': ' ', '\u00a0': ' ',
-        '\u2011': '-', '\u2013': '-', '\u2014': '--',
-        '\u2018': "'", '\u2019': "'",
-        '\u201c': '"', '\u201d': '"',
-        '\u2192': '->', '\u2190': '<-',
-        '\u2022': '-', '\u2026': '...',
-        '\u200b': '', '\ufeff': '',
 # Groq's free limit is 8000 tokens a minute, so a question carries only the parts of SYSTEM_PROMPT it needs.
 # The introduction and parts 1, 2, 4 and 5 (who she is and how she talks) always go along.
 PROMPT_PARTS = {
@@ -362,6 +327,41 @@ def _prompt_for(q):
     return "".join(p for p in parts if re.search(PROMPT_PARTS.get(p.split(".", 1)[0], ""), recent, re.IGNORECASE))
 
 
+def _get_api_key():
+    if os.environ.get("GROQ_API_KEY"):
+        return os.environ["GROQ_API_KEY"].strip()
+    if os.path.exists(LOCAL_KEYFILE):
+        try:
+            return open(LOCAL_KEYFILE, encoding="utf-8").read().strip()
+        except Exception:
+            pass
+    if os.path.exists(LOCAL_ENV):
+        try:
+            with open(LOCAL_ENV, encoding="utf-8") as f:
+                for line in f:
+                    if line.startswith("GROQ_API_KEY="):
+                        return line.split("=", 1)[1].strip()
+        except Exception:
+            pass
+    if os.path.exists(KEYFILE):
+        try:
+            return open(KEYFILE, encoding="utf-8").read().strip()
+        except Exception:
+            pass
+    return None
+
+
+def _normalize_text(text):
+    if not text:
+        return ""
+    replacements = {
+        '\u202f': ' ', '\u00a0': ' ',
+        '\u2011': '-', '\u2013': '-', '\u2014': '--',
+        '\u2018': "'", '\u2019': "'",
+        '\u201c': '"', '\u201d': '"',
+        '\u2192': '->', '\u2190': '<-',
+        '\u2022': '-', '\u2026': '...',
+        '\u200b': '', '\ufeff': '',
     }
     for k, v in replacements.items():
         text = text.replace(k, v)
@@ -1197,6 +1197,17 @@ def think(
         system_prompt += "\n" + SCREEN_CONTEXT_PROMPT
     msgs = [{"role": "system", "content": system_prompt}] + history
 
+    # With the camera on, she knows what he is doing while they talk
+    try:
+        import cosmos_sight
+        seen = cosmos_sight.glance()
+        if seen:
+            msgs.append({"role": "system", "content": (
+                f"What you see through the Boss's camera right now: {seen} "
+                "Let it inform your reply naturally. Mention it only when it is relevant.")})
+    except Exception as e:
+        print(f"[COSMOS SIGHT]: {e}", flush=True)
+
     # OpenHer Affective Feelings & Emotional Drive (0-MB Disk, 100% RAM-first)
     try:
         from cosmos_openher_feelings_engine import openher_feelings
@@ -1231,17 +1242,6 @@ def think(
             })
     except Exception as e:
         print(f"[COSMOS SKILL LOADER ERROR] {e}")
-
-    # With the camera on, she knows what he is doing while they talk
-    try:
-        import cosmos_sight
-        seen = cosmos_sight.glance()
-        if seen:
-            msgs.append({"role": "system", "content": (
-                f"What you see through the Boss's camera right now: {seen} "
-                "Let it inform your reply naturally. Mention it only when it is relevant.")})
-    except Exception as e:
-        print(f"[COSMOS SIGHT]: {e}", flush=True)
 
     # Persistent Cognee Knowledge Graph Semantic Layer (cosmos_cognee_memory)
     try:
@@ -1332,6 +1332,7 @@ def think(
                 messages=msgs,
                 max_tokens=token_budget,
                 temperature=0.6,
+                **({"reasoning_effort": "low"} if "gpt-oss" in model else {}),
             )
             raw_content = resp.choices[0].message.content or ""
             if not raw_content.strip() and hasattr(resp.choices[0].message, "reasoning"):
@@ -1367,7 +1368,6 @@ def think(
                 if remember and len(answer.split()) >= 4:
                     _history += [{"role": "user", "content": q}, {"role": "assistant", "content": answer}]
                     try:
-                **({"reasoning_effort": "low"} if "gpt-oss" in model else {}),
                         import cosmos_cognee_memory
                         cosmos_cognee_memory.record_interaction(q, answer)
                     except Exception:
