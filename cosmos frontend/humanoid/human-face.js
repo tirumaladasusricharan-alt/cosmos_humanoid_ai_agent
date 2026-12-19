@@ -5,6 +5,7 @@
   const W = 864, H = 1152;                         // portrait pixels
   const CROP = 846;                                // the portrait row that sits on the window's bottom edge
   const calm = matchMedia("(prefers-reduced-motion: reduce)");
+  const phone = matchMedia("(max-width: 720px), (max-height: 500px)");
 
   const FRAG = `
   precision highp float;
@@ -28,12 +29,12 @@
   }
   vec3 lid(vec3 under, vec2 p, vec2 c, float hw, float shut) {   // an eyelid that closes over the eye
     float t = (p.x - c.x) / hw; if (abs(t) >= 1.0 || shut < 0.04) return under;
-    float k = 1.0 - t * t, top = c.y - 16.0 * k, from = top - 9.0 * k, edge = mix(top, c.y + 8.0 * k, shut);
+    float k = 1.0 - t * t, top = c.y - 16.0 * k, from = top - 6.0 * k, edge = mix(top, c.y + 8.0 * k, shut);
     if (p.y < from || p.y > edge + 6.0) return under;
     float way = clamp((p.y - from) / max(0.5, edge - from), 0.0, 1.0), on = smoothstep(0.04, 0.22, shut);
     vec3 skin = tex(vec2(c.x + t * hw * 0.75, c.y - 30.0 + 4.0 * way)).rgb;
-    skin *= mix(0.84, 1.0, smoothstep(0.0, 0.4, way)) * (1.0 - 0.14 * smoothstep(0.65, 1.0, way)) * (0.80 + 0.20 * k);
-    under = mix(under, skin, on * smoothstep(0.0, 0.25, way) * smoothstep(0.0, 0.3, k) * smoothstep(edge + 0.8, edge - 0.8, p.y));
+    skin *= mix(0.93, 1.0, smoothstep(0.0, 0.5, way)) * (1.0 - 0.14 * smoothstep(0.65, 1.0, way)) * (0.80 + 0.20 * k);
+    under = mix(under, skin, on * smoothstep(0.0, 0.10, way) * smoothstep(0.0, 0.22, k) * smoothstep(edge + 0.8, edge - 0.8, p.y));
     float line = smoothstep(2.4, 0.5, abs(p.y - edge));
     float hairs = smoothstep(5.0, 0.0, p.y - edge) * step(edge, p.y) * (0.5 + 0.5 * sin(p.x * 2.1 + (p.y - edge) * 0.5 * t));
     return mix(under, vec3(0.15, 0.09, 0.07), on * smoothstep(0.0, 0.35, k) * max(line * 0.75, hairs * 0.4));
@@ -132,9 +133,50 @@
     #cosmos-side-chat { background: rgba(43, 33, 27, 0.82) !important; border-color: rgba(255, 232, 205, 0.22) !important; box-shadow: 0 18px 50px rgba(20, 12, 8, 0.4) !important; }
     #cosmos-side-chat > * { background-color: transparent !important; background-image: none !important; }
     #cosmos-side-chat .cosmos-bubble { background: rgba(255, 240, 224, 0.12) !important; border-color: rgba(255, 232, 205, 0.18) !important; color: #fff6ec !important; }
-    #cosmos-side-chat .cosmos-user { background: rgba(214, 150, 96, 0.34) !important; }`;
+    #cosmos-side-chat .cosmos-user { background: rgba(214, 150, 96, 0.34) !important; }
+    @media (max-width: 720px), (max-height: 500px) {
+      html #cosmos-side-chat { top: auto !important; left: 10px !important; right: 10px !important; bottom: calc(10px + env(safe-area-inset-bottom) + var(--kb, 0px)); width: auto !important; max-width: none;
+        height: max(38vh, 220px); transform: none !important; z-index: 9998; }
+      html #cosmos-side-chat.minimized { height: 46px !important; }
+      html #cosmos-chat-header { cursor: pointer; min-height: 46px; box-sizing: border-box; }
+      html #cosmos-minimize-btn { width: 40px !important; height: 34px !important; }
+      html #cosmos-query-field { font-size: 16px !important; min-width: 0; height: 44px; box-sizing: border-box; }
+      html #cosmos-send-button { width: 44px !important; height: 44px !important; }
+      html .cosmos-bubble { font-size: 15px !important; }
+      html .mira-page-row { left: 10px !important; right: 10px !important; gap: 6px !important; flex-wrap: nowrap !important;
+        bottom: calc(var(--chat, 46px) + 18px + env(safe-area-inset-bottom) + var(--kb, 0px)) !important; }
+      html .mira-page-row button { flex: 1 1 auto; height: 40px; padding: 0 4px !important; font-size: 11px !important; letter-spacing: .04em !important; }
+      html.cosmos-typing .mira-page-row { display: none !important; }
+      html .mira-own-row { top: calc(14px + env(safe-area-inset-top)) !important; right: 14px !important; bottom: auto !important; }
+      html .mira-own-row button { height: 40px; }
+      html #cosmos-self-view { left: auto; right: 14px; top: calc(66px + env(safe-area-inset-top)); width: 92px; }
+    }
+    @media (max-height: 500px) and (orientation: landscape) {
+      html #cosmos-side-chat { left: auto !important; width: min(44vw, 340px) !important; height: calc(100vh - 20px); }
+      html .mira-page-row { right: auto !important; bottom: 10px !important; }
+      html .mira-page-row button { padding: 0 10px !important; }
+      html .mira-own-row { right: auto !important; left: 176px !important; }
+      html #cosmos-self-view { right: auto; left: 18px; }
+    }`;
   document.head.appendChild(css);
   box.appendChild(cv);
+
+  // ---- phone: the chat starts as a slim bar so that she is fully visible; a tap on the bar opens it ----
+  addEventListener("load", () => {
+    const chat = document.getElementById("cosmos-side-chat"), head = document.getElementById("cosmos-chat-header"), fold = document.getElementById("cosmos-minimize-btn");
+    if (!chat || !head || !fold) return;
+    if (phone.matches && !chat.classList.contains("minimized")) fold.click();
+    head.addEventListener("click", e => { if (phone.matches && !fold.contains(e.target)) fold.click(); });
+    new ResizeObserver(() => document.documentElement.style.setProperty("--chat", chat.offsetHeight + "px")).observe(chat);
+    const view = window.visualViewport;                    // the on-screen keyboard must not cover the text field
+    const fit = () => {
+      const kb = view ? Math.max(0, innerHeight - view.height - view.offsetTop) : 0;
+      document.documentElement.style.setProperty("--kb", (kb > 80 ? kb : 0) + "px");
+      document.documentElement.classList.toggle("cosmos-typing", phone.matches && document.activeElement && document.activeElement.id === "cosmos-query-field");
+    };
+    if (view) { view.addEventListener("resize", fit); view.addEventListener("scroll", fit); }
+    document.addEventListener("focusin", fit); document.addEventListener("focusout", () => setTimeout(fit, 50));
+  });
 
   let gl, U, ready = false;
   const img = new Image();
@@ -175,7 +217,7 @@
   const s = { yaw: 0, pitch: 0, roll: 0, jaw: 0, wide: 0, teeth: 0, press: 0, smile: 0, inner: 0, outer: 0, frown: 0, squint: 0,
     gx: 0, gy: 0, rimK: 0.8, rim: [...RIM.idle], side: 0, brow: 0 };
   const speed = {};                                // of each feature that moves like a muscle
-  let mid = null, last = 0, blink = { at: 2500, open: 190, depth: 1, again: false }, look = { x: 0, y: 0, until: 0 };
+  let mid = null, ground = null, last = 0, blink = { at: 2500, open: 190, depth: 1, again: false }, look = { x: 0, y: 0, until: 0 };
 
   // ---- speech: mouth shapes from the letters of each word, at the moment she says it ----
   //            [jaw px, width, teeth, pressed]
@@ -334,7 +376,17 @@
       speechSynthesis.speak(s);
     } else line = null;
   }
-  for (const type of ["pointerdown", "keydown"]) addEventListener(type, () => { if (waiting) begin(waiting); });
+  let unlocked = false;
+  for (const type of ["pointerdown", "touchend", "click", "keydown"]) addEventListener(type, () => {
+    if (hearing) hearing.ctx.resume();
+    if (waiting) begin(waiting);
+    else if (!unlocked && !line) {                         // phones allow her voice only after it was started by a touch once
+      sound.src = "data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQAAAAA=";
+      sound.play().then(() => { unlocked = true; }, e => { if (e.name !== "NotAllowedError") unlocked = true; });
+    }
+    if (navigator.wakeLock && !awake) navigator.wakeLock.request("screen").then(l => { awake = l; l.onrelease = () => { awake = null; }; }, () => {});
+  });
+  let awake = null;
   function cloud(d, now) {
     const u = d.utterance;
     if (heard === null) heard = u ? u.id : "";            // a line from before this page opened stays unsaid
@@ -346,44 +398,67 @@
     ears(d.mic_enabled);
   }
 
-  const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-  let turn = [], turnEnds = 0;                              // what he has said so far in this turn
-  let ear = null, wanted = false, refused = false;
-  const plain = t => t.toLowerCase().replace(/[^\p{L}\p{M}\p{N}\s]/gu, "").split(/\s+/).filter(Boolean);
-  function ears(on) {
-    wanted = on && !refused && !!Recognition;
-    if (!wanted) { if (ear) ear.stop(); return; }
-    if (ear) return;
-    let over = null;                                       // her words, when he started while she was speaking
-    ear = new Recognition();
-    ear.lang = "en-IN"; ear.continuous = true; ear.interimResults = true;
-    ear.onresult = e => {
-      clearTimeout(turnEnds);                              // he is still talking
-      for (let i = e.resultIndex; i < e.results.length; i++) {
-        let words = plain(e.results[i][0].transcript);
-        if (line) over = new Set(plain(line.text));
-        if (over) {
-          const his = words.filter(w => !over.has(w));     // what is left once her own echo is taken out
-          const stop = /^(stop|wait|enough|quiet|pause|aagu|apandi)$/;
-          if (line && (his.some(w => stop.test(w)) || (his.length >= 2 && his.length > words.length * 0.5))) hush();
-          if (e.results[i].isFinal) {
-            if (his.length < 2 && !his.some(w => stop.test(w)) || line) words = [];
-            else while (words.length && over.has(words[0])) words.shift();
-            over = null;
-            if (words.length === 1 && stop.test(words[0])) words = [];
-          }
-        }
-        if (e.results[i].isFinal && words.length) turn.push(words.join(" "));
+  // The microphone is followed here and each complete turn goes to the server, which writes it down with Whisper.
+  // This works the same in Chrome and Safari, on computers and phones.
+  let hearing = null, opening = false, refused = false;
+  const TAP = `registerProcessor("tap", class extends AudioWorkletProcessor {
+    constructor() { super(); this.b = new Float32Array(1024); this.n = 0; }
+    process(i) { const c = i[0][0]; if (c) for (const v of c) { this.b[this.n++] = v; if (this.n === 1024) { this.port.postMessage(this.b.slice()); this.n = 0; } } return true; }
+  })`;
+  function deaf() {
+    if (!hearing) return;
+    hearing.stream.getTracks().forEach(t => t.stop()); hearing.ctx.close(); hearing = null;
+  }
+  async function ears(on) {
+    if (!on) { deaf(); return; }
+    if (hearing && hearing.track.readyState === "ended") deaf();      // another app or a call took the microphone
+    if (hearing || opening || refused || !navigator.mediaDevices || !window.AudioWorkletNode) return;
+    opening = true;
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+      const ctx = new (window.AudioContext || window.webkitAudioContext)();
+      await ctx.audioWorklet.addModule(URL.createObjectURL(new Blob([TAP], { type: "text/javascript" })));
+      const node = new AudioWorkletNode(ctx, "tap", { numberOfOutputs: 0 });
+      ctx.createMediaStreamSource(stream).connect(node);
+      hearing = { stream, ctx, track: stream.getAudioTracks()[0] };
+      node.port.onmessage = follow(ctx.sampleRate);
+    } catch (e) { if (e.name === "NotAllowedError" || e.name === "NotFoundError") refused = true; console.warn("[cosmos ears]", e.name, e.message); }
+    opening = false;
+  }
+  // whose turn is it? It starts after a moment of voice and ends after 0.9 s of quiet, measured against the room's own noise
+  function follow(rate) {
+    const dt = 1024 / rate, levels = [];
+    let chunks = [], voice = 0, quiet = 0, his = false;
+    return ({ data }) => {
+      const level = Math.sqrt(data.reduce((a, v) => a + v * v, 0) / data.length);
+      const noise = levels.length ? [...levels].sort((a, b) => a - b)[levels.length / 6 | 0] : 0.003;
+      if (!his || level < 4 * noise) { levels.push(level); if (levels.length > 8 / dt) levels.shift(); }
+      chunks.push(data);
+      if (!his) {
+        const her = !!(line && line.at);                   // over her voice he must be clearer, and for longer
+        voice = level > Math.max(her ? 0.02 : 0.008, noise * (her ? 4 : 2.5)) ? voice + dt : Math.max(0, voice - dt);
+        while (chunks.length * dt > 0.8) chunks.shift();
+        if (voice < (her ? 0.3 : 0.12)) return;
+        his = true; quiet = 0; if (her) hush();
       }
-      turnEnds = setTimeout(() => {                        // he has finished: now she answers
-        if (!turn.length) return;
-        const query = turn.join(" "); turn = [];
-        fetch("/api/query", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ query }) }).catch(() => {});
-      }, 1000);
+      quiet = level > Math.max(0.006, noise * 1.8) ? 0 : quiet + dt;
+      if (quiet < 0.9 && chunks.length * dt < 30) return;
+      const turn = chunks; chunks = []; his = false; voice = 0;
+      fetch("/api/hear", { method: "POST", headers: { "Content-Type": "audio/wav" }, body: wav(turn, rate) }).catch(() => {});
     };
-    ear.onerror = e => { if (e.error === "not-allowed" || e.error === "service-not-allowed") refused = true; };
-    ear.onend = () => { ear = null; };                     // the next state update starts it again
-    try { ear.start(); } catch { ear = null; }
+  }
+  function wav(chunks, rate) {                             // 16 kHz, 16 bit
+    const all = new Float32Array(chunks.length * 1024); chunks.forEach((c, n) => all.set(c, n * 1024));
+    const step = rate / 16000, n = Math.floor(all.length / step), v = new DataView(new ArrayBuffer(44 + n * 2));
+    const put = (at, s) => [...s].forEach((c, i) => v.setUint8(at + i, c.charCodeAt(0)));
+    put(0, "RIFF"); v.setUint32(4, 36 + n * 2, true); put(8, "WAVEfmt "); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+    v.setUint32(24, 16000, true); v.setUint32(28, 32000, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true); put(36, "data"); v.setUint32(40, n * 2, true);
+    for (let i = 0; i < n; i++) {
+      const a = Math.floor(i * step), b = Math.max(a + 1, Math.floor((i + 1) * step)); let s = 0;
+      for (let q = a; q < b; q++) s += all[q];
+      v.setInt16(44 + i * 2, Math.max(-1, Math.min(1, s / (b - a))) * 32767, true);
+    }
+    return v.buffer;
   }
 
   // ---- the camera: what she sees ----
@@ -435,10 +510,13 @@
     const room = r && r.width && r.left > innerWidth * 0.4 ? r.left : innerWidth;
     mid = mid === null ? room / 2 : mid + (room / 2 - mid) * Math.min(1, dt * 4);
     const breath = calm.matches ? 0 : 0.003 * Math.sin(now / 1000 * 1.25);
-    const k = innerHeight * 0.97 / (CROP - 60) * (1 + breath);
-    cv.style.transform = `translate(${mid - 432 * k}px, ${innerHeight - CROP * k}px) scale(${k * W / cv.width})`;
+    // on a phone held upright she sits above the chat, whether it is open or closed
+    const floor = r && r.width && phone.matches && innerHeight > innerWidth ? r.top + 14 : innerHeight;
+    ground = ground === null ? floor : ground + (floor - ground) * Math.min(1, dt * 7);
+    const k = Math.min(ground * 0.97 / (CROP - 60), phone.matches ? Math.max(innerWidth / 470, ground * 0.6 / (CROP - 60)) : 9) * (1 + breath);
+    cv.style.transform = `translate(${mid - 432 * k}px, ${ground - CROP * k}px) scale(${k * W / cv.width})`;
     const size = Math.round(Math.min(1.25, Math.max(0.7, k * Math.min(devicePixelRatio, 1.5))) * 8) / 8 * W;      // no more pixels than the screen shows
-    if (cv.width !== size) { cv.width = size; cv.height = size * H / W; gl.viewport(0, 0, cv.width, cv.height); cv.style.transform = `translate(${mid - 432 * k}px, ${innerHeight - CROP * k}px) scale(${k * W / cv.width})`; }
+    if (cv.width !== size) { cv.width = size; cv.height = size * H / W; gl.viewport(0, 0, cv.width, cv.height); cv.style.transform = `translate(${mid - 432 * k}px, ${ground - CROP * k}px) scale(${k * W / cv.width})`; }
     box.style.setProperty("--x", mid + "px");
 
     const T = now / 1000, st = window.__cosmos_face_state || "idle", live = calm.matches ? 0 : 1;

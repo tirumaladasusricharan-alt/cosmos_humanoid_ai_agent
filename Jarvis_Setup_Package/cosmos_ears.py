@@ -3,13 +3,10 @@
 The room's noise is measured all the time, so a fan or traffic does not count as speech and a short breath does not end
 his turn. Speech becomes text with Groq Whisper (English and Telugu)."""
 
-import audioop
 import difflib
 import re
 import time
 from collections import deque
-
-import speech_recognition as sr
 
 END_SILENCE = 0.9     # seconds of quiet that end his turn
 START_SPEECH = 0.12   # seconds of voice that begin it
@@ -49,6 +46,9 @@ _levels = deque(maxlen=400)
 
 def listen(source, timeout, carry_on, already_talking=False):
     """One complete turn as sr.AudioData, or None. carry_on() is checked so she can stop listening when she must speak."""
+    import audioop
+    import speech_recognition as sr
+
     dt = source.CHUNK / source.SAMPLE_RATE
     turn = TurnTaker(dt, _levels)
     turn.talking = already_talking
@@ -85,6 +85,10 @@ def _sureness(d):
 
 
 def transcribe(audio):
+    return transcribe_wav(audio.get_wav_data(convert_rate=16000, convert_width=2))
+
+
+def transcribe_wav(wav):
     """His words, "" when there were none, or None when Whisper is unavailable (the caller then uses another service)."""
     import requests
     from cosmos_secrets_config import CosmosSecretsConfig
@@ -92,7 +96,6 @@ def transcribe(audio):
     key = CosmosSecretsConfig.get_groq_key()
     if not key:
         return None
-    wav = audio.get_wav_data(convert_rate=16000, convert_width=2)
 
     def ask(**extra):
         r = requests.post("https://api.groq.com/openai/v1/audio/transcriptions",

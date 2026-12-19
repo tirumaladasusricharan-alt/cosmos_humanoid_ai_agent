@@ -12,6 +12,10 @@ PATCHES = [
     ('j=a.hair?Nw(', 'j=a.hair&&!Ur.has("hair")?Nw('),
     ('window.__cosmos_set_state=r;let g=0', 'window.__cosmos_set_state=r;window.__cosmos_face_state=n;let g=0'),
     ('        // 0. Smoothly close', '        window.__cosmos_state_hook && window.__cosmos_state_hook(d);\n        // 0. Smoothly close'),
+    # the camera is for the video call only: a sharper picture, no second microphone, no hand tracking for the old 3D figure
+    ('{video:{facingMode:"user",width:320,height:240},audio:!0}', '{video:{facingMode:"user",width:{ideal:640},height:{ideal:480}}}'),
+    ('const ae=await new Promise(be=>{try{E=URL', 'if(window.__cosmos_camera)return p("");const ae=await new Promise(be=>{try{E=URL'),
+    ('content="width=device-width, initial-scale=1.0"', 'content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content"'),
     ('  setInterval(() => {\n    const isCamOn', '  setInterval(() => {\n    if (window.__cosmos_camera) return;\n    const isCamOn'),
 ]
 

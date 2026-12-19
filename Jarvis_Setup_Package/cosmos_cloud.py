@@ -19,8 +19,10 @@ os.chdir(BASE_DIR)
 os.environ.setdefault("SDL_AUDIODRIVER", "dummy")
 
 from fastapi import FastAPI, Request, Response
+from fastapi.concurrency import run_in_threadpool
 from fastapi.staticfiles import StaticFiles
 
+import cosmos_ears
 import cosmos_human_voice
 import cosmos_sight
 import jarvis_brain
@@ -102,9 +104,13 @@ def answer(query, mine):
 @app.post("/api/command")
 @app.post("/api/query")
 async def query(request: Request):
-    global turn, busy
     data = await request.json()
-    text = str(data.get("query") or data.get("command") or data.get("text") or "").strip()[:4000]
+    return ask(str(data.get("query") or data.get("command") or data.get("text") or ""))
+
+
+def ask(text):
+    global turn, busy
+    text = text.strip()[:4000]
     if not text:
         return {"status": "empty"}
     with lock:
@@ -113,6 +119,23 @@ async def query(request: Request):
         add_message("user", text)
     threading.Thread(target=answer, args=(text, mine), daemon=True).start()
     return {"status": "ok"}
+
+
+STOP = {"stop", "wait", "enough", "quiet", "pause", "ok stop", "okay stop", "stop it", "stop cosmos", "cosmos stop", "aagu"}
+
+
+@app.post("/api/hear")
+async def hear(request: Request):
+    """One spoken turn, as a WAV file from the browser."""
+    if int(request.headers.get("content-length") or 0) > 1_500_000:
+        return Response(status_code=413)
+    sound = await request.body()
+    text = await run_in_threadpool(cosmos_ears.transcribe_wav, sound)
+    if not text or text.lower().strip(" .,!?") in STOP:
+        return {"status": "empty", "text": text or ""}
+    if utterance and time.monotonic() < quiet_at + 3 and cosmos_ears.is_echo(text, utterance["text"]):
+        return {"status": "echo"}
+    return {**ask(text), "text": text}
 
 
 @app.get("/api/state")
