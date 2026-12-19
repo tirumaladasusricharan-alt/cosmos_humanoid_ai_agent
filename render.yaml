@@ -1,0 +1,16 @@
+services:
+  - type: web
+    name: cosmos
+    runtime: python
+    plan: free
+    rootDir: Jarvis_Setup_Package
+    buildCommand: pip install -r requirements-render.txt
+    startCommand: uvicorn cosmos_cloud:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /healthz
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.8
+      - key: GROQ_API_KEY
+        sync: false
+      - key: COSMOS_PASSWORD   # you choose it; the browser asks for it (any user name)
+        sync: false

@@ -87,7 +87,8 @@ def parse_wake_command(query):
     """Return whether a wake word was spoken and the remaining command."""
     wake_phrase = (
         r"\b(?:(?:hey|ok(?:ay)?|hi|hello)\s+)?"
-        r"(?:cosmo(?:s)?|kosmos|kozmos|cosmus|cosmas|cause\s+most|jarvis)\b"
+        r"(?:cosmo(?:s)?|kosmos?|kozmos?|cosmus|cosmas|cosmic|cosmos's|cause\s+most|jarvis)\b"
+        r"|(?:హే\s+)?క[ాో](?:స్|జ్)మ[ోాొ]?స్?"
     )
     has_wake_word = re.search(wake_phrase, query, re.IGNORECASE) is not None
     command = re.sub(wake_phrase, " ", query, flags=re.IGNORECASE)
@@ -110,6 +111,8 @@ def is_close_command(query):
         "close application", "close the app", "close app", "close now",
         "turn off yourself", "turn yourself off"
     )
+    if re.search(r"\bclose\s+(?:chey\w*|avvu|ayipo\w*|aipo\w*)\b", words) or re.search(r"క్లోజ్|మూసేయ్|మూసెయ్|మూసివేయ|నిద్రపో", query):
+        return True
     if any(words == t or words.startswith(t) or words.endswith(t) for t in close_triggers):
         return True
     if re.search(r"\b(?:close|shut|quit|exit|hide|minimize|turn\s*off)\s+(?:your?\s*self|you\s*self|youself|it\s*self|ur\s*self|window|the\s*window|screen|the\s*screen|app|the\s*app|now)\b", words):

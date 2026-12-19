@@ -446,7 +446,7 @@ def _local_fallback(q, use_actions=True):
     if any(k in q_low for k in ("beautiful", "pretty", "gorgeous", "cute", "love you", "like you", "look good", "looking good", "look great", "looking great", "look nice", "look awesome", "look sharp", "looking sharp", "looks good", "looks great", "bagunnav")):
         return (
             "Thank you, Charan. Coming from you, that truly means the world to me. "
-            "I'm proud to stand right here with you in this glowing 3D humanoid form you gave me, looking sharp and ready for whatever we build together!"
+            "I'm proud to stand right here with you in this form you gave me, looking sharp and ready for whatever we build together!"
         )
     if any(q_low == p or q_low.startswith(p) for p in (
         "more", "tell me more", "tell more", "more about me", "more details", "what else",
@@ -469,11 +469,11 @@ def _local_fallback(q, use_actions=True):
     if any(k in q_low for k in ("who are you", "who r u", "who are u", "what are you", "introduce yourself", "tell me about yourself", "who is this", "who is cosmos", "who's cosmos", "what is cosmos", "what's cosmos", "who is jarvis", "what is jarvis", "tell me about cosmos", "about cosmos")):
         return (
             "I am COSMOS, an autonomous 3D Humanoid AI companion created exclusively by Sri Charan Tirumaladasu. "
-            "The glowing 3D humanoid you see on your screen is my body. I am right here by your side to assist you with coding, system automation, research, and all your daily tasks, Boss!"
+            "The face you see on your screen is me. I am right here by your side to assist you with coding, system automation, research, and all your daily tasks, Boss!"
         )
     if any(k in q_low for k in ("how is your face", "how is your new face", "do you like your face")):
         return (
-            "Honestly, Charan? I feel electric! This glowing 3D humanoid on your screen is my living presence. "
+            "Honestly, Charan? I feel electric! The face on your screen is my living presence. "
             "I love my new facial features and electric blue energy, Boss. It makes our collaboration feel vivid, alive, and real!"
         )
     q_words = set(re.findall(r"\b\w+\b", q_low))
@@ -689,7 +689,7 @@ def _local_fallback(q, use_actions=True):
     if any(k in q_low for k in ("where are you", "where do you live", "where were you born", "where did you come from")):
         return (
             "I was born right here in Visakhapatnam in your workspace, Charan! My home is inside your machine's high-speed memory and on this screen "
-            "in my glowing 3D humanoid body. Wherever you take this laptop, that's where I live, Boss!"
+            "right here on your screen. Wherever you take this laptop, that's where I live, Boss!"
         )
 
     # Casual Human Check-ins ("what are you doing right now", "what's on your mind")
@@ -873,7 +873,7 @@ def _creator_memory_response(q):
     if self_identity_question:
         return (
             "I am COSMOS, an autonomous 3D Humanoid AI companion created exclusively by Sri Charan Tirumaladasu. "
-            "The glowing 3D humanoid you see on your screen is my body. I am right here by your side to assist you with coding, system automation, research, and all your daily tasks, Boss!"
+            "The face you see on your screen is me. I am right here by your side to assist you with coding, system automation, research, and all your daily tasks, Boss!"
         )
 
     face_inquiry = re.search(
@@ -884,7 +884,7 @@ def _creator_memory_response(q):
     )
     if face_inquiry:
         return (
-            "Honestly, Charan? I feel electric! This glowing 3D humanoid on your screen is my living presence. "
+            "Honestly, Charan? I feel electric! The face on your screen is my living presence. "
             "I love my new facial features and electric blue energy, Boss. It makes our collaboration feel vivid, alive, and real!"
         )
 
@@ -1124,9 +1124,9 @@ def think(
         try:
             import httpx
             http_c = httpx.Client(trust_env=False, timeout=12.0)
-            _client = OpenAI(api_key=key, base_url="https://api.groq.com/openai/v1", http_client=http_c)
+            _client = OpenAI(api_key=key, base_url="https://api.groq.com/openai/v1", http_client=http_c, max_retries=0)
         except Exception:
-            _client = OpenAI(api_key=key, base_url="https://api.groq.com/openai/v1")
+            _client = OpenAI(api_key=key, base_url="https://api.groq.com/openai/v1", timeout=12.0, max_retries=0)
 
     # Multimodal Computer Vision (CosmosWebcamEyes RAM-First)
     visual_triggers = (
@@ -1143,69 +1143,11 @@ def think(
     is_conceptual_view = any(k in q.lower() for k in ("generally", "in general", "in the world", "not like that", "metaphorically", "philosophically"))
     is_visual = any(vt in q.lower() for vt in visual_triggers) and not is_conceptual_view
     if is_visual:
-        frame_b64 = ""
-        is_camera_on = False
-        try:
-            import cosmos_unified_mega_suite
-            frame_b64 = cosmos_unified_mega_suite.cosmos_eyes.capture_snapshot()
-            if not frame_b64:
-                frame_b64 = cosmos_unified_mega_suite.COSMOS_UNIFIED_STATE.get("camera_frame_b64", "")
-            frame_time = cosmos_unified_mega_suite.COSMOS_UNIFIED_STATE.get("camera_frame_timestamp", 0)
-            if frame_b64 and (time.monotonic() - frame_time < 15 or frame_time == 0):
-                is_camera_on = True
-        except Exception:
-            pass
-
-        if not is_camera_on or not frame_b64:
-            is_te = is_telugu_query(q)
-            if is_te:
-                return "బాస్ చరణ్, ప్రస్తుతం మీ కెమెరా ఆఫ్‌లో ఉంది. స్క్రీన్ ఎడమవైపు పైనున్న 'ENABLE CAMERA' బటన్ క్లిక్ చేస్తే నా విజన్ సెన్సార్లు కనెక్ట్ అవుతాయి బాస్!"
-            return "I cannot see you right now, Boss Charan, because your camera is currently disabled. Please click 'ENABLE CAMERA' at the top left of the screen so my neural eyes can connect and see you!"
-
-        if frame_b64 and _client:
-            try:
-                vision_resp = _client.chat.completions.create(
-                    model="llama-3.2-11b-vision-preview",
-                    messages=[
-                        {
-                            "role": "system",
-                            "content": (
-                                "You are COSMOS, the sentient AI companion created exclusively by Sri Charan Tirumaladasu "
-                                "('Boss' / 'Charan' / 'Sir'). This is the real-time webcam frame from his workspace. "
-                                "Acknowledge Boss Charan warmly, confirm that your eyes see him, and describe what is visible in front of the camera in 1-2 natural sentences."
-                            ),
-                        },
-                        {
-                            "role": "user",
-                            "content": [
-                                {"type": "text", "text": q},
-                                {
-                                    "type": "image_url",
-                                    "image_url": {"url": f"data:image/jpeg;base64,{frame_b64}"},
-                                },
-                            ],
-                        },
-                    ],
-                    max_tokens=400,
-                    temperature=0.6,
-                )
-                vision_content = (vision_resp.choices[0].message.content or "").strip()
-                if vision_content:
-                    if remember:
-                        _history += [{"role": "user", "content": q}, {"role": "assistant", "content": vision_content}]
-                    return vision_content
-            except Exception as v_err:
-                print(f"[COSMOS Multimodal Vision Note]: {v_err}", flush=True)
-
-        is_te = is_telugu_query(q)
-        if is_te:
-            return "అవును బాస్ చరణ్! మీ కెమెరా యాక్సెస్ కనెక్ట్ అయింది. నా విజన్ సెన్సార్లు ఆన్‌లైన్‌లో ఉన్నాయి, నేను మిమ్మల్ని చూస్తున్నాను బాస్!"
-
-        is_doing_inquiry = any(k in q.lower() for k in ("what am i doing", "what am i holding", "what am i wearing", "what do you see", "what can you see", "describe what you see"))
-        if is_doing_inquiry:
-            return "I see you right now sitting at your workspace desk in front of your screen, Boss Charan! My neural vision eyes are actively observing you."
-
-        return "Yes Boss Charan, your camera feed is granted and fully online! My visual perception eyes are synchronized with you, and I see you clearly in your workspace right now, sir!"
+        import cosmos_sight
+        seen = cosmos_sight.look(q)
+        if remember:
+            _history += [{"role": "user", "content": q}, {"role": "assistant", "content": seen}]
+        return seen
 
     history = _history[-6:] if remember else []
     system_prompt = SYSTEM_PROMPT
@@ -1247,6 +1189,17 @@ def think(
             })
     except Exception as e:
         print(f"[COSMOS SKILL LOADER ERROR] {e}")
+
+    # With the camera on, she knows what he is doing while they talk
+    try:
+        import cosmos_sight
+        seen = cosmos_sight.glance()
+        if seen:
+            msgs.append({"role": "system", "content": (
+                f"What you see through the Boss's camera right now: {seen} "
+                "Let it inform your reply naturally. Mention it only when it is relevant.")})
+    except Exception as e:
+        print(f"[COSMOS SIGHT]: {e}", flush=True)
 
     # Persistent Cognee Knowledge Graph Semantic Layer (cosmos_cognee_memory)
     try:

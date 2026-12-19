@@ -48,6 +48,8 @@ if sys.platform == "win32":
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 if BASE_DIR not in sys.path:
     sys.path.insert(0, BASE_DIR)
+# Other modules import cosmos_server; give them this running one, not a second copy
+sys.modules.setdefault("cosmos_server", sys.modules[__name__])
 try:
     os.chdir(BASE_DIR)
 except Exception:
@@ -82,6 +84,10 @@ import jarvis_actions
 import cosmos_voice_full
 import cosmos_live_voice
 import cosmos_power_updates
+import cosmos_barge_in
+import cosmos_human_voice
+import cosmos_sight
+import cosmos_ears
 from cosmos_voice_full import (
     cosmos_speak,
     cosmos_master_solve,
@@ -101,6 +107,7 @@ voice_ready_event = threading.Event()
 voice_ready_event.set()
 current_state = "idle"       # "idle" | "listening" | "talking"
 mic_enabled = True           # Microphone listening active
+active_mic_index = None      # Microphone the listener uses
 is_muted = False             # Sound output muted
 is_sleeping = False          # Background quiet mode (active after "close yourself")
 has_greeted_initial = False  # Track fresh wake vs subsequent wake
@@ -265,6 +272,15 @@ def is_audio_speaking() -> bool:
     return False
 
 
+def stop_audio_speaking():
+    """Stops her voice at once."""
+    cosmos_human_voice.stop_speaking()
+
+
+STOP_PHRASES = {"stop", "stop talking", "stop it", "ok stop", "okay stop", "cosmos stop", "halt", "quiet", "be quiet",
+                "shut up", "enough", "pause", "wait", "apandi", "aagu", "ఆగు", "ఆపు", "ఆపండి"}
+
+
 def speak_cosmos(text: str, full_chat_text: Optional[str] = None):
     """Speaks text while setting UI state to TALKING, routing dual-channel output, and locking hardware audio."""
     global current_state, last_response
@@ -295,11 +311,14 @@ def speak_cosmos(text: str, full_chat_text: Optional[str] = None):
     try:
         if not is_muted and voice_to_speak:
             with hardware_audio_lock:
+                if mic_enabled:
+                    cosmos_barge_in.start(active_mic_index)
                 cosmos_speak(voice_to_speak)
     except Exception as e:
         print(f"[COSMOS Voice Output Error]: {e}", flush=True)
     finally:
-        time.sleep(0.2)
+        if not cosmos_barge_in.finish():
+            time.sleep(0.2)
         with state_lock:
             if mic_enabled and not is_sleeping:
                 current_state = "listening"
@@ -311,11 +330,8 @@ def speak_cosmos(text: str, full_chat_text: Optional[str] = None):
 # ═══════════════════════════════════════════════════════════════════════
 #  WINDOW FOCUS & POPUP AUTOMATION
 # ═══════════════════════════════════════════════════════════════════════
-_browser_pids = set()
-
 def launch_humanoid_window():
     """Launches the 3D Humanoid in dedicated standalone app window mode."""
-    global _browser_pids
     url = f"http://127.0.0.1:8080/?v={int(time.time())}"
     chrome_path = r"C:\Program Files\Google\Chrome\Application\chrome.exe"
     edge_path = r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
@@ -323,8 +339,7 @@ def launch_humanoid_window():
     for browser in [chrome_path, edge_path]:
         if os.path.exists(browser):
             try:
-                proc = subprocess.Popen([browser, f"--app={url}"])
-                _browser_pids.add(proc.pid)
+                subprocess.Popen([browser, f"--app={url}"])
                 launched = True
                 break
             except Exception:
@@ -374,101 +389,29 @@ def _is_cosmos_frontend_hwnd(hwnd) -> bool:
 
 
 def bring_cosmos_to_front() -> bool:
-    """Brings the 3D Humanoid window to the front immediately, breaking Windows 11 foreground lock."""
+    """Puts her window in front, or opens it if it is not there."""
     global wake_counter
     wake_counter += 1
-    found = False
-    if not user32:
-        launch_humanoid_window()
-        return True
     try:
-        def enum_cb(hwnd, extra):
-            nonlocal found
-            if _is_cosmos_frontend_hwnd(hwnd):
-                user32.ShowWindow(hwnd, 9)  # SW_RESTORE
-                # Simulate Alt key down/up to break Windows 11 foreground lock
-                user32.keybd_event(0x12, 0, 0, 0)
-                user32.keybd_event(0x12, 0, 2, 0)
-                # Force Topmost momentarily to break Windows foreground lock
-                user32.SetWindowPos(hwnd, -1, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0040)
-                fore_thread = user32.GetWindowThreadProcessId(user32.GetForegroundWindow(), None)
-                app_thread = ctypes.windll.kernel32.GetCurrentThreadId()
-                if fore_thread != app_thread:
-                    user32.AttachThreadInput(fore_thread, app_thread, True)
-                    user32.BringWindowToTop(hwnd)
-                    user32.SetForegroundWindow(hwnd)
-                    user32.AttachThreadInput(fore_thread, app_thread, False)
-                else:
-                    user32.BringWindowToTop(hwnd)
-                    user32.SetForegroundWindow(hwnd)
-                # Release topmost to standard window
-                user32.SetWindowPos(hwnd, -2, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0040)
-                found = True
+        import cosmos_window
+        shown = [cosmos_window.show(h) for h in cosmos_window.find(_is_cosmos_frontend_hwnd)]
+        print(f"[COSMOS WINDOW] Shown: {shown}", flush=True)
+        if any(shown):
             return True
-
-        EnumWindowsProc = ctypes.WINFUNCTYPE(ctypes.c_bool, wintypes.HWND, wintypes.LPARAM)
-        user32.EnumWindows(EnumWindowsProc(enum_cb), 0)
-    except Exception:
-        pass
-
-    if not found:
-        launch_humanoid_window()
-
-    return found
+    except Exception as e:
+        print(f"[COSMOS WINDOW] Could not raise the window: {e}", flush=True)
+    launch_humanoid_window()
+    return False
 
 
 def close_cosmos_window():
-    """Smoothly closes the COSMOS 3D Humanoid browser window without touching Antigravity, VS Code, or system tools."""
-    global _browser_pids
-    print("[COSMOS WINDOW] Closing 3D Humanoid browser window...", flush=True)
-
-    # 1. Terminate tracked browser subprocesses
-    for pid in list(_browser_pids):
-        try:
-            import psutil
-            p = psutil.Process(pid)
-            pname = p.name().lower()
-            if pname in ("chrome.exe", "msedge.exe"):
-                for child in p.children(recursive=True):
-                    try:
-                        child.kill()
-                    except Exception:
-                        pass
-                p.kill()
-        except Exception:
-            pass
-        _browser_pids.discard(pid)
-
-    # 2. Terminate any browser process running specifically with --app=http://127.0.0.1:8080
+    """Closes her window and nothing else."""
     try:
-        import psutil
-        for proc in psutil.process_iter(['pid', 'name', 'cmdline']):
-            try:
-                pname = (proc.info.get('name') or '').lower()
-                if pname not in ("chrome.exe", "msedge.exe"):
-                    continue
-                cmd = " ".join(proc.info.get('cmdline') or []).lower()
-                if "--app=http://127.0.0.1:8080" in cmd or "--app=http://localhost:8080" in cmd:
-                    proc.kill()
-            except (psutil.NoSuchProcess, psutil.AccessDenied):
-                continue
-    except Exception:
-        pass
-
-    # 3. Close ONLY verified frontend HWNDs
-    if user32:
-        try:
-            def enum_cb(hwnd, extra):
-                if _is_cosmos_frontend_hwnd(hwnd):
-                    user32.ShowWindow(hwnd, 0)  # SW_HIDE: vanish instantly
-                    user32.PostMessageW(hwnd, 0x0112, 0xF060, 0)  # WM_SYSCOMMAND SC_CLOSE
-                    user32.PostMessageW(hwnd, 0x0010, 0, 0)        # WM_CLOSE
-                return True
-
-            EnumWindowsProc = ctypes.WINFUNCTYPE(ctypes.c_bool, wintypes.HWND, wintypes.LPARAM)
-            user32.EnumWindows(EnumWindowsProc(enum_cb), 0)
-        except Exception as e:
-            print(f"[Close Window Notice]: {e}", flush=True)
+        import cosmos_window
+        closed = [cosmos_window.close(h) for h in cosmos_window.find(_is_cosmos_frontend_hwnd)]
+        print(f"[COSMOS WINDOW] Closed: {closed}", flush=True)
+    except Exception as e:
+        print(f"[COSMOS WINDOW] Could not close the window: {e}", flush=True)
 
 
 # ═══════════════════════════════════════════════════════════════════════
@@ -476,7 +419,7 @@ def close_cosmos_window():
 # ═══════════════════════════════════════════════════════════════════════
 def extended_listener_worker():
     """Continuous background listener with robust mic calibration and zero cut-off."""
-    global current_state, mic_enabled, has_greeted_initial, last_transcript, last_response, last_wake_time, is_sleeping
+    global current_state, mic_enabled, has_greeted_initial, last_transcript, last_response, last_wake_time, is_sleeping, active_mic_index
     
     if sys.platform == "win32":
         try:
@@ -484,7 +427,7 @@ def extended_listener_worker():
         except Exception:
             pass
 
-    best_mic_idx = get_best_microphone_index()
+    best_mic_idx = active_mic_index = get_best_microphone_index()
     recognizer = sr.Recognizer()
     recognizer.dynamic_energy_threshold = True
     recognizer.dynamic_energy_adjustment_damping = 0.15
@@ -534,9 +477,12 @@ def extended_listener_worker():
                             current_state = "listening"
 
                     listen_start = time.time()
-                    try:
-                        audio = recognizer.listen(source, timeout=5, phrase_time_limit=15)
-                    except sr.WaitTimeoutError:
+                    # If he talked over her, his first words are already recorded
+                    opening = cosmos_barge_in.take()
+                    audio = cosmos_ears.listen(source, 5, lambda: mic_enabled and voice_ready_event.is_set(),
+                                               already_talking=opening is not None)
+                    audio = cosmos_barge_in.join_audio(opening, audio)
+                    if audio is None:
                         continue
                     speech_duration = max(0.5, time.time() - listen_start)
 
@@ -580,7 +526,9 @@ def extended_listener_worker():
                     # Transcribe via Google STT (direct en-IN, with immediate fallback to te-IN for Telugu, then en-US)
                     query = ""
                     try:
-                        query = recognizer.recognize_google(audio, language="en-IN").strip()
+                        query = cosmos_ears.transcribe(audio)
+                        if query is None:
+                            query = recognizer.recognize_google(audio, language="en-IN").strip()
                     except sr.UnknownValueError:
                         try:
                             query = recognizer.recognize_google(audio, language="te-IN").strip()
@@ -629,6 +577,13 @@ def extended_listener_worker():
                         last_transcript = query
                         current_state = "talking"
                     add_chat_message("user", query)
+
+                    # "Stop" after an interruption: she is already silent, so just keep listening
+                    if query.lower().strip(" .!") in STOP_PHRASES:
+                        stop_audio_speaking()
+                        with state_lock:
+                            current_state = "listening"
+                        continue
 
                     # Instant Bulletproof Barge-in / Stop Check (<50ms cutoff)
                     try:
@@ -924,6 +879,7 @@ async def get_state():
 
         return {
             "state": effective_state,
+            "speech": cosmos_human_voice.speech_state(),
             "embodiment": embodiment_state,
             "openher_feelings": openher_state,
             "mic_enabled": mic_enabled,
@@ -1036,6 +992,7 @@ async def receive_camera_frame(request: Request):
         if b64 and (camera_active is True or camera_active is None):
             if "," in b64:
                 b64 = b64.split(",", 1)[1]
+            cosmos_sight.set_frame(b64)
             try:
                 import cosmos_unified_mega_suite
                 cosmos_unified_mega_suite.COSMOS_UNIFIED_STATE["camera_frame_b64"] = b64
@@ -1048,6 +1005,7 @@ async def receive_camera_frame(request: Request):
                 pass
             return {"status": "ok", "bytes": len(b64)}
         else:
+            cosmos_sight.set_frame("")
             try:
                 import cosmos_unified_mega_suite
                 cosmos_unified_mega_suite.COSMOS_UNIFIED_STATE["camera_frame_b64"] = ""
@@ -1231,6 +1189,12 @@ def main():
 
     # 4. Speak Fresh Wake Greeting
     threading.Thread(target=initial_greeting_delayed, daemon=True).start()
+
+    # On camera, she talks about what she sees, as on a video call
+    cosmos_sight.start_call_companion(
+        speak_cosmos,
+        lambda: current_state in ("idle", "listening") and not is_sleeping and not is_muted and not is_audio_speaking(),
+    )
 
     # 5. Run Uvicorn Server on 127.0.0.1:8080
     config = uvicorn.Config(app, host="127.0.0.1", port=8080, log_level="info")

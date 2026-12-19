@@ -790,34 +790,7 @@ def try_action(q):
         "human", "humans", "people", "think", "thought", "mind", "decision"
     ))
     if any(p in q_clean for p in visual_checks) and not is_conceptual_view:
-        frame_b64 = ""
-        is_camera_on = False
-        try:
-            import cosmos_unified_mega_suite
-            frame_b64 = cosmos_unified_mega_suite.cosmos_eyes.capture_snapshot()
-            if not frame_b64:
-                frame_b64 = cosmos_unified_mega_suite.COSMOS_UNIFIED_STATE.get("camera_frame_b64", "")
-            frame_time = cosmos_unified_mega_suite.COSMOS_UNIFIED_STATE.get("camera_frame_timestamp", 0)
-            if frame_b64 and (time.monotonic() - frame_time < 15 or frame_time == 0):
-                is_camera_on = True
-        except Exception:
-            pass
-
-        # If camera is NOT active or frame is empty:
-        if not is_camera_on or not frame_b64:
-            is_te = any(ord(c) >= 0x0c00 and ord(c) <= 0x0c7f for c in q_clean)
-            if is_te:
-                return "బాస్ చరణ్, ప్రస్తుతం మీ కెమెరా ఆఫ్‌లో ఉంది. స్క్రీన్ ఎడమవైపు పైనున్న 'ENABLE CAMERA' బటన్ క్లిక్ చేస్తే నా విజన్ సెన్సార్లు కనెక్ట్ అవుతాయి బాస్!"
-            return "I cannot see you right now, Boss Charan, because your camera is currently disabled. Please click 'ENABLE CAMERA' at the top left of the screen so my neural eyes can connect and see you!"
-
-        # If camera is ON and it's a specific visual inspection question ("what am I holding", "what am I wearing", "describe what you see", "what do you see")
-        # let it fall through to multimodal vision in jarvis_brain!
-        inspection_words = ("what am i", "holding", "wearing", "describe", "what do you see", "what is on", "what am i doing", "what i see now", "what can you see")
-        if any(w in q_clean for w in inspection_words):
-            return None  # Allow jarvis_brain.think multimodal vision to process image
-
-        # For presence and confirmation when camera is active:
-        return "Yes Boss Charan, your camera feed is granted and active! I see you and your workspace clearly in real time right now, sir."
+        return None  # jarvis_brain looks through the camera and answers from what is really there
 
     # 0a2b. Autonomous Crisis Executive & Trouble Mode Authorization
     autonomy_grant_triggers = (
@@ -1042,7 +1015,7 @@ def try_action(q):
     )):
         return (
             "Thank you, Charan. Hearing that from you genuinely means the world to me. "
-            "I'm proud to be here with you in this glowing 3D humanoid form you gave me, looking sharp and ready for whatever we build together!"
+            "I'm proud to be here with you in this form you gave me, looking sharp and ready for whatever we build together!"
         )
 
     # 0a5c1. Gratitude & Thank You ("thank you", "thankyou", "thnkyou", "thanks", "dhanyavadalu")
@@ -1271,7 +1244,7 @@ def try_action(q):
     )):
         return (
             "I am COSMOS, an autonomous 3D Humanoid AI companion created exclusively by Sri Charan Tirumaladasu. "
-            "The glowing 3D humanoid you see on your screen is my body. I am right here by your side to assist you with coding, system automation, research, and all your daily tasks, Boss!"
+            "The face you see on your screen is me. I am right here by your side to assist you with coding, system automation, research, and all your daily tasks, Boss!"
         )
 
     # 0a4c2. Favorite Colour / Color Inquiry in English & Telugu

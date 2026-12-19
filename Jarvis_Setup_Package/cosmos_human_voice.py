@@ -21,6 +21,61 @@ MAX_WINDOWS_VOLUME = 0xFFFF
 _playback_lock = threading.Lock()
 _synthesis_executor = ThreadPoolExecutor(max_workers=2)
 
+# What she is saying right now, for the face (word timing) and for interruption (loudness)
+_STEP = 0.02
+_stop = threading.Event()
+_speech = {"id": 0, "started": 0.0, "active": False, "text": "", "words": [], "levels": []}
+
+
+def speech_state():
+    """The current utterance for the page: seconds into it and [start, length, word] for each word."""
+    s = _speech
+    if not s["active"]:
+        return None
+    return {"id": s["id"], "pos": round(time.monotonic() - s["started"], 3), "text": s["text"], "words": s["words"]}
+
+
+def level_now():
+    """Her loudest level over the last third of a second (covers speaker and microphone delay)."""
+    s = _speech
+    if not s["active"] or not s["levels"]:
+        return 0
+    at = int((time.monotonic() - s["started"]) / _STEP)
+    return max(s["levels"][max(0, at - 18):at + 3], default=0)
+
+
+def stop_speaking():
+    """Stop mid-sentence with a very short fade, as a person would."""
+    _stop.set()
+    try:
+        if pygame.mixer.get_init():
+            pygame.mixer.music.fadeout(90)
+    except Exception:
+        pass
+
+
+def _measure(audio):
+    """Her loudness every 20 ms."""
+    try:
+        import audioop
+        rate, size, channels = pygame.mixer.get_init()
+        raw = pygame.mixer.Sound(BytesIO(audio.getvalue())).get_raw()
+        width = abs(size) // 8
+        n = int(rate * _STEP) * channels * width
+        return [audioop.rms(raw[i:i + n], width) for i in range(0, len(raw) - n, n)]
+    except Exception:
+        return []
+
+
+def _begin(text, words, levels=()):
+    global _speech
+    _speech = {"id": _speech["id"] + 1, "started": time.monotonic() + 0.08, "active": True, "text": text,
+               "words": words, "levels": list(levels)}
+
+
+def _end():
+    _speech["active"] = False
+
 
 def _init_audio():
     """Initializes pygame mixer at 24000 Hz to match Edge-TTS native output."""
@@ -62,8 +117,13 @@ def humanize_spoken_text(text):
     return text.strip(" ,.")
 
 
+class _Speech(BytesIO):
+    """MP3 bytes plus the time of each word."""
+    words = ()
+
+
 async def _synthesize(text):
-    audio = BytesIO()
+    audio = _Speech()
     voice_to_use = VOICE
     try:
         from cosmos_telugu_voice import detect_language_and_select_voice
@@ -76,13 +136,18 @@ async def _synthesize(text):
         rate=RATE,
         pitch=PITCH,
         volume=VOICE_VOLUME,
+        boundary="WordBoundary",
     )
+    words = []
     async for chunk in communicator.stream():
         if chunk["type"] == "audio":
             audio.write(chunk["data"])
+        elif chunk["type"] == "WordBoundary":
+            words.append([round(chunk["offset"] / 1e7, 3), round(chunk["duration"] / 1e7, 3), chunk["text"]])
     if not audio.getbuffer().nbytes:
         raise RuntimeError("Edge TTS returned no audio.")
     audio.seek(0)
+    audio.words = words
     return audio
 
 
@@ -109,7 +174,7 @@ def _synthesize_and_load(text):
 def _speak_with_edge_tts(text, prepared_audio=None):
     preloaded = prepared_audio is not None
     if preloaded:
-        prepared_audio.result()
+        audio = prepared_audio.result()
     else:
         audio = asyncio.run(_synthesize(text))
         _playback_lock.acquire()
@@ -118,11 +183,16 @@ def _speak_with_edge_tts(text, prepared_audio=None):
         _init_audio()
         if not preloaded:
             pygame.mixer.music.load(audio, namehint="mp3")
+        levels = _measure(audio)
+        if _stop.is_set():
+            return
         pygame.mixer.music.set_volume(1.0)
         pygame.mixer.music.play()
+        _begin(text, list(audio.words), levels)
         while pygame.mixer.music.get_busy():
-            time.sleep(0.05)
+            time.sleep(0.02)
     finally:
+        _end()
         try:
             pygame.mixer.music.stop()
         finally:
@@ -134,13 +204,19 @@ def cosmos_speak(text, prepared_audio=None):
     spoken_text = humanize_spoken_text(text)
     if not spoken_text:
         return
+    _stop.clear()
     try:
         _speak_with_edge_tts(spoken_text, prepared_audio)
     except Exception as error:
         print(f"[COSMOS VOICE ERROR] Edge TTS failed; using local speech: {error}")
         import jarvis_voice
 
-        jarvis_voice.speak(spoken_text)
+        # no word timing from the local voice, so the face follows an estimate
+        _begin(spoken_text, [[round(i * 0.36, 2), 0.3, w] for i, w in enumerate(spoken_text.split())])
+        try:
+            jarvis_voice.speak(spoken_text)
+        finally:
+            _end()
 
 
 def cosmos_vibe_check():
