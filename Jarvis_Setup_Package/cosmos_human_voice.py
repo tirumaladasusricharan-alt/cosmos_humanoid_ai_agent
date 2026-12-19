@@ -36,12 +36,12 @@ def speech_state():
 
 
 def level_now():
-    """Her loudest level over the last third of a second (covers speaker and microphone delay)."""
+    """Her loudest level over the last 0.6 seconds (covers speaker and microphone delay)."""
     s = _speech
     if not s["active"] or not s["levels"]:
         return 0
     at = int((time.monotonic() - s["started"]) / _STEP)
-    return max(s["levels"][max(0, at - 18):at + 3], default=0)
+    return max(s["levels"][max(0, at - int(0.6 / _STEP)):at + 3], default=0)
 
 
 def stop_speaking():

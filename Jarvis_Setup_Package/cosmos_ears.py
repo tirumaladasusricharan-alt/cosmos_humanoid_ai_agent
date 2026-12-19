@@ -4,6 +4,8 @@ The room's noise is measured all the time, so a fan or traffic does not count as
 his turn. Speech becomes text with Groq Whisper (English and Telugu)."""
 
 import audioop
+import difflib
+import re
 import time
 from collections import deque
 
@@ -66,6 +68,15 @@ def listen(source, timeout, carry_on, already_talking=False):
             return sr.AudioData(b"".join(chunks), source.SAMPLE_RATE, source.SAMPLE_WIDTH)
     _levels.extend(turn.levels)
     return None
+
+
+def is_echo(heard, spoken):
+    """True when what the microphone heard is a piece of her own sentence coming back from the speakers."""
+    mine, hers = ([w for w in re.sub(r"[^\w\s]", " ", t.lower()).split()] for t in (heard, spoken))
+    if len(mine) < 2 or not hers:
+        return False
+    same = sum(b.size for b in difflib.SequenceMatcher(None, mine, hers, autojunk=False).get_matching_blocks() if b.size > 1)
+    return same / len(mine) >= 0.7
 
 
 def _sureness(d):

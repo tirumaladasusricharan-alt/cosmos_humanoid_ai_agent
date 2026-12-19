@@ -281,9 +281,12 @@ STOP_PHRASES = {"stop", "stop talking", "stop it", "ok stop", "okay stop", "cosm
                 "shut up", "enough", "pause", "wait", "apandi", "aagu", "ఆగు", "ఆపు", "ఆపండి"}
 
 
+spoke_until = 0.0      # when she last finished speaking
+
+
 def speak_cosmos(text: str, full_chat_text: Optional[str] = None):
     """Speaks text while setting UI state to TALKING, routing dual-channel output, and locking hardware audio."""
-    global current_state, last_response
+    global current_state, last_response, spoke_until
     if not text:
         return
 
@@ -319,6 +322,7 @@ def speak_cosmos(text: str, full_chat_text: Optional[str] = None):
     finally:
         if not cosmos_barge_in.finish():
             time.sleep(0.2)
+        spoke_until = time.time()
         with state_lock:
             if mic_enabled and not is_sleeping:
                 current_state = "listening"
@@ -542,6 +546,11 @@ def extended_listener_worker():
                         continue
 
                     if not query:
+                        continue
+
+                    # Her own voice from the speakers is not him talking
+                    if (opening is not None or listen_start - spoke_until < 1.0) and cosmos_ears.is_echo(query, last_response):
+                        print(f"[COSMOS EARS]: Ignored her own echo: '{query}'", flush=True)
                         continue
 
                     # Paralinguistic delivery inference (cadence, hesitation, speed)
