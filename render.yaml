@@ -12,5 +12,5 @@ services:
         value: 3.12.8
       - key: GROQ_API_KEY
         sync: false
-      - key: COSMOS_PASSWORD   # you choose it; the browser asks for it (any user name)
+      - key: COSMOS_PASSWORD   # you choose it; the sign-in page asks for it
         sync: false
