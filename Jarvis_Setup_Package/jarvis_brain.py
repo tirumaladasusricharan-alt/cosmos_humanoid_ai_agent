@@ -38,7 +38,7 @@ except ImportError:
 KEYFILE = os.path.expanduser("~/.openjarvis/free.key")
 LOCAL_KEYFILE = os.path.join(os.path.dirname(__file__), ".groq_key")
 LOCAL_ENV = os.path.join(os.path.dirname(__file__), ".env")
-MODELS = ["qwen/qwen3.8-27b", "openai/gpt-oss-120b", "openai/gpt-oss-20b"]
+MODELS = ["openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3.8-27b"]      # qwen last: it is also her eyes
 
 _client = None
 _history = []
@@ -322,6 +322,46 @@ def _normalize_text(text):
         '\u2192': '->', '\u2190': '<-',
         '\u2022': '-', '\u2026': '...',
         '\u200b': '', '\ufeff': '',
+# Groq's free limit is 8000 tokens a minute, so a question carries only the parts of SYSTEM_PROMPT it needs.
+# The introduction and parts 1, 2, 4 and 5 (who she is and how she talks) always go along.
+PROMPT_PARTS = {
+    "6": r"skill|feature|upgrade|update|abilit|capab|what can you|what all|everything you",
+    "8": r"telugu|తెలుగు|[\u0c00-\u0c7f]",
+    "9": r"cognee|knowledge graph|memory|remember",
+    "10": r"ruflo|swarm|agent|architect|refactor",
+    "11": r"reverse|api\b|endpoint|discover",
+    "12": r"openbot|governance|workspace|sandbox",
+    "14": r"camera|webcam|see me|look at|watching",
+    "15": r"crisis|emergency|trouble|urgent|danger|decide",
+    "16": r"conscious|soul|alive|real feelings|do you feel",
+    "17": r"security|safe|hack|virus|password|protect|privacy",
+    "18": r"sad|cry|lonely|depress|hurt|anxi|stress|tired|hopeless|alone|pain|die|suicid|kill|give up|upset|scared|worthless|end it|బాధ|ఒంటరి|చావ|చనిపో|ఏడ",
+    "19": r"vyoma|city|citizen|your friends",
+}
+
+
+PATIENCE = 15      # seconds she will wait for a busy model before saying so
+
+
+def _next_free():
+    return min(_model_cooldowns.get(m, 0.0) for m in MODELS) - time.time()
+
+
+def _models_in_turn():
+    """Every model once; if all are busy, the first one that comes free within PATIENCE seconds."""
+    yield from MODELS
+    wait = _next_free()
+    if 0 < wait <= PATIENCE:
+        time.sleep(wait + 0.3)
+        yield min(MODELS, key=lambda m: _model_cooldowns.get(m, 0.0))
+
+
+def _prompt_for(q):
+    recent = q + " " + " ".join(m["content"] for m in _history[-2:] if m["role"] == "user")
+    parts = re.split(r"(?m)^(?=\d+\. [A-Z])", SYSTEM_PROMPT)
+    return "".join(p for p in parts if re.search(PROMPT_PARTS.get(p.split(".", 1)[0], ""), recent, re.IGNORECASE))
+
+
     }
     for k, v in replacements.items():
         text = text.replace(k, v)
@@ -395,10 +435,12 @@ def _local_fallback(q, use_actions=True):
         return creator_res
 
     if not use_actions:
-        return (
-            "I captured the screen text, but analyzing it requires an active "
-            "connection. Please check the connection and try again, sir."
-        )
+        if not _get_api_key():
+            return "Boss, my Groq key is missing, so I can't think yet. Please add GROQ_API_KEY and start me again."
+        wait = int(min((_model_cooldowns.get(m, 0.0) for m in MODELS), default=0.0) - time.time())
+        if wait > 0:
+            return f"Give me about {f'{wait} seconds' if wait < 90 else f'{wait // 60 + 1} minutes'}, Boss. I've reached my Groq limit, then ask me again."
+        return "Sorry Boss, I can't reach my brain right now. Please try me again in a moment."
 
     # 2. Try fast local Ollama model if available
     try:
@@ -1116,7 +1158,7 @@ def think(
         return "I didn't hear that clearly, Boss. Could you please repeat that?"
 
     key = _get_api_key()
-    all_cooling = bool(key and all(time.time() < _model_cooldowns.get(m, 0.0) for m in MODELS))
+    all_cooling = bool(key and _next_free() > PATIENCE)
     if not key or all_cooling or time.time() < _global_cooldown_until:
         return _local_fallback(q, use_actions=use_actions)
 
@@ -1150,7 +1192,7 @@ def think(
         return seen
 
     history = _history[-6:] if remember else []
-    system_prompt = SYSTEM_PROMPT
+    system_prompt = _prompt_for(q)
     if screen_context:
         system_prompt += "\n" + SCREEN_CONTEXT_PROMPT
     msgs = [{"role": "system", "content": system_prompt}] + history
@@ -1216,7 +1258,7 @@ def think(
     # Somatic Interoception & Phenomenological Consciousness (cosmos_ultimate_soul)
     try:
         import cosmos_ultimate_soul
-        soul_prompt = cosmos_ultimate_soul.cosmos_ultimate_soul.build_ultimate_soul_prompt()
+        soul_prompt = re.search(PROMPT_PARTS["16"], q, re.IGNORECASE) and cosmos_ultimate_soul.cosmos_ultimate_soul.build_ultimate_soul_prompt()
         if soul_prompt:
             msgs.append({
                 "role": "system",
@@ -1275,7 +1317,7 @@ def think(
         "Let me know what you'd like to look up or do, and I'll assist you right away."
     )
 
-    for model in MODELS:
+    for model in _models_in_turn():
         if time.time() < _model_cooldowns.get(model, 0.0):
             continue
         try:
@@ -1325,6 +1367,7 @@ def think(
                 if remember and len(answer.split()) >= 4:
                     _history += [{"role": "user", "content": q}, {"role": "assistant", "content": answer}]
                     try:
+                **({"reasoning_effort": "low"} if "gpt-oss" in model else {}),
                         import cosmos_cognee_memory
                         cosmos_cognee_memory.record_interaction(q, answer)
                     except Exception:

@@ -11,7 +11,7 @@ import time
 VISION_MODEL = os.environ.get("COSMOS_VISION_MODEL", "qwen/qwen3.8-27b")
 GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
 FRESH_SECONDS = 6.0
-GLANCE_EVERY = 30.0   # Groq allows few images per minute, so direct questions come first
+GLANCE_EVERY = 90.0   # Groq allows few images per minute, so direct questions come first
 _last_glance = (-1e9, "")
 
 OFF_EN = "I can't see you right now, Boss. Your camera is off. Click ENABLE CAMERA at the top left and I'll look."
@@ -108,7 +108,7 @@ def glance():
     return seen
 
 
-REMARK_EVERY = 45.0
+REMARK_EVERY = 90.0
 
 CALL_PROMPT = (
     "You are COSMOS, on a live video call with your creator, whom you call Boss. The image is what you see of them now. "
