@@ -489,7 +489,7 @@
   // The old 3D scene is completely covered by her room. Its drawing is switched off, so the computer's effort goes to her face.
   function restScene() {
     for (const c of document.querySelectorAll("#root canvas")) {
-      if (c === cv) continue;
+      if (c.closest("#cosmos-human-face")) continue;
       const g = c.getContext("webgl2") || c.getContext("webgl");
       if (g) for (const f of ["drawArrays", "drawElements", "drawArraysInstanced", "drawElementsInstanced", "clear", "blitFramebuffer"]) if (g[f]) g[f] = () => {};
     }
