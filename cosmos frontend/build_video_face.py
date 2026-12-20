@@ -19,9 +19,11 @@ HERE = Path(__file__).resolve().parent
 OUT = [HERE / "humanoid/video-face.bin", HERE.parent / "Jarvis_Setup_Package/cosmos frontend/humanoid/video-face.bin"]
 FIRST = 96                      # from here on she faces the camera
 MOUTHS = [*range(97, 113), *range(124, 203)]     # frames whose lower faces are used for speech
-# which frames suit which moment (frame numbers of the clip); while nobody speaks she rests on one, and blinks through the other
-MOODS = {"talk": [152, 212], "low": [131, 147]}
-IDLE, BLINK = 214, 206
+# which frames suit which moment (frame numbers of the clip); while nobody speaks she rests on IDLE
+MOODS = {"talk": [152, 198], "low": [131, 147]}
+IDLE = 198
+LIDS = [200, 202, 203, 204, 206]                 # her eyes closing; only the eyelids are taken from these, as her head moves too
+EYE = (120, 90)                 # a cut-out eye, in face space
 X0, X1 = 160, 1040              # the part of the picture that moves; the rest is a still
 TILE = (300, 250)               # a filmed mouth with its chin, in face space (the eyes are 200 units apart)
 COLS, KEEP = 4, 16
@@ -120,9 +122,22 @@ mouths = [[round(float(v), 2) for v in (gap[i], wide[i], *light[i])] + [i] for i
 net = np.array(triangles, np.uint16).tobytes() + np.round(points[FIRST:] * 64).astype(np.int16).tobytes() + np.round(points[kept] * 64).astype(np.int16).tobytes()
 net += b"\0" * (-len(net) % 4) + moves.astype(np.float32).tobytes()
 
+# ---- her eyelids, lined up on the corners of each eye ----
+eye = np.stack([(flat[:, 33] + flat[:, 133]) / 2, (flat[:, 362] + flat[:, 263]) / 2], 1)      # where each eye is in every frame
+lids = np.zeros((len(LIDS) * EYE[1], 2 * EYE[0], 3), np.uint8)
+ey, ex = np.mgrid[0:EYE[1], 0:EYE[0]]
+skin = np.hypot((ex - EYE[0] / 2) / 52, (ey - EYE[1] / 2 + 4) / 32); skin = (skin > 0.85) & (skin < 1.1) & (ey > EYE[1] / 2)
+for side in (0, 1):
+    for k, i in enumerate(LIDS):
+        back = cv2.invertAffineTransform(to_face[i].astype(np.float64))
+        shift = np.array([[1, 0, eye[i, side, 0] - EYE[0] / 2], [0, 1, eye[i, side, 1] - EYE[1] / 2], [0, 0, 1]])
+        t = cv2.warpAffine(frames[i], back @ shift, EYE, flags=cv2.INTER_CUBIC | cv2.WARP_INVERSE_MAP).astype(np.float32)
+        if k == 0: first = t[skin].mean(0)
+        lids[k * EYE[1]:(k + 1) * EYE[1], side * EYE[0]:(side + 1) * EYE[0]] = np.clip(t * (first / t[skin].mean(0)), 0, 255)
+
 still = np.median(np.array(frames[FIRST::6]), axis=0).astype(np.uint8)[:, :WIDTH]
-blobs = [webp(still, 80), webp(atlas, 90), net] + [webp(frames[i][:, X0:X1], 74) for i in range(FIRST, n)]
-head = {"fps": fps, "size": [WIDTH, frames[0].shape[0]], "x": [X0, X1], "first": FIRST, "moods": MOODS, "idle": IDLE, "blink": BLINK, "points": int(points.shape[1]), "triangles": len(triangles), "turn": [[round(float(v), 2) for v in t] for t in turn[FIRST:]], "tile": TILE, "cols": COLS, "origin": [float(o) for o in origin],
+blobs = [webp(still, 80), webp(atlas, 90), net, webp(lids, 90)] + [webp(frames[i][:, X0:X1], 74) for i in range(FIRST, n)]
+head = {"fps": fps, "size": [WIDTH, frames[0].shape[0]], "x": [X0, X1], "first": FIRST, "moods": MOODS, "idle": IDLE, "lids": len(LIDS), "eye": EYE, "open": LIDS[0] - FIRST, "eyes": [[round(float(v), 2) for v in e.ravel()] for e in eye[FIRST:]], "points": int(points.shape[1]), "triangles": len(triangles), "turn": [[round(float(v), 2) for v in t] for t in turn[FIRST:]], "tile": TILE, "cols": COLS, "origin": [float(o) for o in origin],
         "centre": [round(float(v)) for v in marks[150:].mean(0)[1]], "mouths": mouths, "lens": [len(b) for b in blobs],
         "face": [[round(float(v), 5) for v in to_face[i].ravel()] + [round(float(v), 1) for v in light[i]] for i in range(FIRST, n)]}
 text = json.dumps(head, separators=(",", ":")).encode()
@@ -131,6 +146,6 @@ for o in OUT:
     o.write_bytes(data)
 print(n, "frames,", len(mouths), "mouths,", round(len(data) / 1e6, 1), "MB; atlas", atlas.shape, round(len(blobs[1]) / 1e3), "KB")
 if "--look" in sys.argv:
-    cv2.imwrite("look_atlas.jpg", cv2.resize(atlas, None, fx=0.55, fy=0.55)); cv2.imwrite("look_still.jpg", still)
+    cv2.imwrite("look_lids.jpg", lids); cv2.imwrite("look_atlas.jpg", cv2.resize(atlas, None, fx=0.55, fy=0.55)); cv2.imwrite("look_still.jpg", still)
     d = np.std(np.array(frames[FIRST::6]).astype(np.float32).mean(3), axis=0)
     print("still background wobble, left", d[:, :X0].mean().round(2), "right", d[:, X1:].mean().round(2), "| seam", d[:560, X0 - 4:X0 + 4].mean().round(2), d[:560, X1 - 4:X1 + 4].mean().round(2), "| top row", d[0].max().round(1))

@@ -69,6 +69,12 @@ if sys.stderr is None:
     except Exception:
         pass
 
+import faulthandler
+try:
+    faulthandler.enable(sys.stderr)      # a crash inside a sound or window library leaves its trace in the log
+except Exception:
+    pass
+
 import requests
 import speech_recognition as sr
 from fastapi import FastAPI, Request
@@ -85,6 +91,7 @@ import cosmos_voice_full
 import cosmos_live_voice
 import cosmos_power_updates
 import cosmos_barge_in
+import cosmos_mic_lock
 import cosmos_human_voice
 import cosmos_sight
 import cosmos_ears
@@ -204,15 +211,16 @@ def get_best_microphone_index() -> Optional[int]:
         except Exception as def_err:
             print(f"[COSMOS MIC Default Test Note]: {def_err}", flush=True)
 
-        p = pyaudio.PyAudio()
         candidates = []
-        for i in range(p.get_device_count()):
-            d = p.get_device_info_by_index(i)
-            name = d.get('name', '')
-            if d.get('maxInputChannels', 0) > 0 and 'loopback' not in name.lower():
-                api = p.get_host_api_info_by_index(d['hostApi']).get('name', '')
-                candidates.append((i, name, api))
-        p.terminate()
+        with cosmos_mic_lock.LOCK:
+            p = pyaudio.PyAudio()
+            for i in range(p.get_device_count()):
+                d = p.get_device_info_by_index(i)
+                name = d.get('name', '')
+                if d.get('maxInputChannels', 0) > 0 and 'loopback' not in name.lower():
+                    api = p.get_host_api_info_by_index(d['hostApi']).get('name', '')
+                    candidates.append((i, name, api))
+            p.terminate()
 
         # Prioritize stable MME / WASAPI and heavily penalize buggy DirectSound drivers
         scored = []

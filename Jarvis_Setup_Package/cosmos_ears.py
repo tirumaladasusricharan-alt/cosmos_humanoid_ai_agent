@@ -23,18 +23,20 @@ class TurnTaker:
     def __init__(self, dt, levels=()):
         self.dt = dt
         self.levels = deque(levels, maxlen=max(10, int(8 / dt)))
-        self.voice = self.silence = 0.0
+        self.voice = self.silence = self.again = 0.0
         self.talking = False
         self.his = deque(maxlen=int(4 / dt))      # how loud he has been in the last seconds of his turn
 
-    def noise(self):
+    def noise(self, part=1 / 6):
         ordered = sorted(self.levels)
-        return ordered[len(ordered) // 6] if ordered else 60
+        return ordered[int(len(ordered) * part)] if ordered else 60
 
     def feed(self, level):
         if not self.talking or level < 4 * self.noise():
             self.levels.append(level)
-        start, keep = max(130, self.noise() * 2.0), max(100, self.noise() * 1.5)
+        # A room with a television or people in it is never quiet: he has to stand out from its usual loudness
+        usual = self.noise(0.8)
+        start, keep = max(130, self.noise() * 2.0, usual * 1.25), max(100, self.noise() * 1.5, usual * 1.1)
         if not self.talking:
             self.voice = self.voice + self.dt if level > start else max(0.0, self.voice - self.dt)
             if self.voice >= START_SPEECH:
@@ -43,8 +45,14 @@ class TurnTaker:
         # A television or people further away are quieter than he is: they must not keep his turn open
         self.his.append(level)
         if len(self.his) * self.dt > 0.4:
-            keep = max(keep, 0.2 * sorted(self.his)[int(len(self.his) * 0.9)])
-        self.silence = 0.0 if level > keep else self.silence + self.dt
+            keep = max(keep, 0.28 * sorted(self.his)[int(len(self.his) * 0.9)])
+        if level > keep:                 # a single knock does not count as him going on
+            self.again += self.dt
+            if self.again >= 0.1:
+                self.silence = 0.0
+        else:
+            self.again = max(0.0, self.again - self.dt)
+            self.silence += self.dt
         return "done" if self.silence >= END_SILENCE else "talking"
 
 
@@ -106,7 +114,8 @@ def transcribe_wav(wav):
     except Exception as e:
         print(f"[COSMOS EARS]: Google unavailable ({e}); trying Whisper", flush=True)
         return _whisper(wav)
-    if not text and time.monotonic() >= _second_opinion_at:
+    # Whisper invents sentences for long stretches of noise, so it is asked only about short ones
+    if not text and len(wav) < 8 * 32000 and time.monotonic() >= _second_opinion_at:
         _second_opinion_at = time.monotonic() + 60
         text = _whisper(wav) or ""
     print(f"[COSMOS EARS]: {len(wav) / 32000:.1f}s of sound -> {text!r}", flush=True)
@@ -178,5 +187,5 @@ def _whisper(wav):
         said = [s["text"] for s in d.get("segments", []) if not (s.get("no_speech_prob", 0) > 0.6 and s.get("avg_logprob", 0) < -0.5)]
         text = "".join(said).strip()
         # what Whisper tends to write for noise
-        return "" if text.lower().strip(" .!") in ("", "thank you", "thanks for watching", "you", "bye") else text
+        return "" if re.search(r"^(thank you|you|bye)?$|thanks? (you )?for watching|next video|subscribe", text.lower().strip(" .!")) else text
     return None

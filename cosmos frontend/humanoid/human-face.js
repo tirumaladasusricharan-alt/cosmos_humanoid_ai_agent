@@ -486,22 +486,24 @@
   // whose turn is it? It starts after a moment of voice and ends after 0.75 s of quiet, measured against the room's own noise
   function follow(rate) {
     const dt = 1024 / rate, levels = [];
-    let chunks = [], voice = 0, quiet = 0, his = false, loud = [];
+    let chunks = [], voice = 0, quiet = 0, his = false, loud = [], again = 0;
     return ({ data }) => {
       const level = Math.sqrt(data.reduce((a, v) => a + v * v, 0) / data.length);
-      const noise = levels.length ? [...levels].sort((a, b) => a - b)[levels.length / 6 | 0] : 0.003;
+      const order = [...levels].sort((a, b) => a - b), noise = levels.length ? order[levels.length / 6 | 0] : 0.003;
+      const usual = levels.length ? order[levels.length * 0.8 | 0] : 0.003;       // a room with a television is never quiet: he has to stand out from it
       if (!his || level < 4 * noise) { levels.push(level); if (levels.length > 8 / dt) levels.shift(); }
       chunks.push(data);
       if (!his) {
         const her = !!(line && line.at);                   // over her voice he must be clearer, and for longer
-        voice = level > Math.max(her ? 0.02 : 0.008, noise * (her ? 4 : 2.5)) ? voice + dt : Math.max(0, voice - dt);
+        voice = level > Math.max(her ? 0.02 : 0.008, noise * (her ? 4 : 2.5), usual * 1.25) ? voice + dt : Math.max(0, voice - dt);
         while (chunks.length * dt > 0.8) chunks.shift();
         if (voice < (her ? 0.3 : 0.12)) return;
         his = true; quiet = 0; loud = []; if (her) hush();
       }
       loud.push(level); if (loud.length > 4 / dt) loud.shift();       // a television further away must not keep his turn open
-      const own = loud.length * dt > 0.4 ? 0.2 * [...loud].sort((a, b) => a - b)[loud.length * 0.9 | 0] : 0;
-      quiet = level > Math.max(0.006, noise * 1.8, own) ? 0 : quiet + dt;
+      const own = loud.length * dt > 0.4 ? 0.28 * [...loud].sort((a, b) => a - b)[loud.length * 0.9 | 0] : 0;
+      if (level > Math.max(0.006, noise * 1.8, usual * 1.1, own)) { again += dt; if (again >= 0.1) quiet = 0; }      // a single knock does not count as him going on
+      else { again = Math.max(0, again - dt); quiet += dt; }
       if (quiet < 0.75 && chunks.length * dt < 30) return;
       const turn = chunks; chunks = []; his = false; voice = 0;
       fetch("/api/hear", { method: "POST", headers: { "Content-Type": "audio/wav" }, body: wav(turn, rate) }).catch(() => {});
