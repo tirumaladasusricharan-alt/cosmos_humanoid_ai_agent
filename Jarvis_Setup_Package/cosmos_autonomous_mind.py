@@ -636,7 +636,10 @@ def should_trigger_autonomous_mind(q_clean: str, q_raw: str = "") -> bool:
         "binary search", "recursion", "dynamic programming", "hashmap", "linked list",
         "syntax error", "traceback", "indexerror", "keyerror", "nullpointer"
     )
-    if any(l in q for l in languages_and_tech):
+    # Whole words only ("trust" is not Rust), and a plain "what is python" is ordinary conversation.
+    if re.match(r"(?:what(?:'s| is| are)|who|tell me about|do you (?:know|like))\b", q):
+        return False
+    if any(re.search(rf"(?<!\w){re.escape(l)}(?!\w)", q) for l in languages_and_tech):
         return True
 
     # 3. Contextual Inspection Triggers

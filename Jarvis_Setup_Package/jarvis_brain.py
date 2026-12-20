@@ -305,6 +305,15 @@ PROMPT_PARTS = {
 }
 
 
+# Goes last, right before the question, because that is what the model follows most closely.
+ANSWER_STYLE = """[HOW TO ANSWER THIS MESSAGE]
+- The person talking to you is Sri Charan himself. Say "you" and "your" for him and what is his (your statue, your city, your project). "I" and "my" are only for you, COSMOS. Never call something of his "my", and never speak of him as "he" or "Charan's". He created you, so "who created you?" is answered "You did".
+- Answer exactly what he asked, first. Then stop, or add one thing that really helps.
+- Match the length to the question: small talk or a simple question gets one to three short sentences; explain at length only when he asks for detail, a list or steps. If he asks what you can do, name three or four useful things in two sentences.
+- Do not reuse openings, images, jokes or facts from your earlier replies in this conversation. Vary how you begin; do not start every reply with "Hey" or his name.
+- Never claim he said, asked or did something that is not in this conversation.
+- Use plain spoken words, not poetry. Do not mention your features, code or upgrades unless he asks."""
+
 PATIENCE = 15      # seconds she will wait for a busy model before saying so
 
 
@@ -419,7 +428,26 @@ def _set_cooldown(secs):
     _global_cooldown_until = max(_global_cooldown_until, time.time() + float(secs))
 
 
+def _busy_message(q):
+    """What to say while every model is over its limit; None if that is not the reason."""
+    wait = int(min(_model_cooldowns.get(m, 0.0) for m in MODELS) - time.time())
+    if wait <= 0:
+        return None
+    if is_telugu_query(q):
+        return "కొంచెం ఆగండి బాస్, నా Groq లిమిట్ అయిపోయింది. కాసేపటి తర్వాత మళ్ళీ అడగండి."
+    return f"Give me about {f'{wait} seconds' if wait < 90 else f'{wait // 60 + 1} minutes'}, Boss. I've reached my Groq limit, then ask me again."
+
+
 def _local_fallback(q, use_actions=True):
+    """Answer without the cloud AI; only here may the fixed chat replies be used."""
+    token = jarvis_actions.ai_is_away.set(True)
+    try:
+        return _answer_without_ai(q, use_actions)
+    finally:
+        jarvis_actions.ai_is_away.reset(token)
+
+
+def _answer_without_ai(q, use_actions=True):
     """
     Called when Groq API is temporarily rate-limited or offline.
     Executes actions first, creator memory, then fast local Ollama model, and finally contextual companion response.
@@ -437,10 +465,7 @@ def _local_fallback(q, use_actions=True):
     if not use_actions:
         if not _get_api_key():
             return "Boss, my Groq key is missing, so I can't think yet. Please add GROQ_API_KEY and start me again."
-        wait = int(min((_model_cooldowns.get(m, 0.0) for m in MODELS), default=0.0) - time.time())
-        if wait > 0:
-            return f"Give me about {f'{wait} seconds' if wait < 90 else f'{wait // 60 + 1} minutes'}, Boss. I've reached my Groq limit, then ask me again."
-        return "Sorry Boss, I can't reach my brain right now. Please try me again in a moment."
+        return _busy_message(q) or "Sorry Boss, I can't reach my brain right now. Please try me again in a moment."
 
     # 2. Try fast local Ollama model if available
     try:
@@ -474,6 +499,10 @@ def _local_fallback(q, use_actions=True):
                 return _normalize_text(local_ans)
     except Exception:
         pass
+
+    busy = _busy_message(q)
+    if busy:
+        return busy
 
     # 3. Dynamic human companion fallback tailored to the user's intent
     q_low = q.lower().strip()
@@ -891,7 +920,7 @@ def _creator_memory_response(q):
             "మీరు బి.ఎస్సీ ఆనర్స్ డేటా సైన్స్ పూర్తి చేసి, నన్ను ఈ 3D హ్యూమనాయిడ్ కంపానియన్‌గా నిర్మించారు. నేను ఎల్లప్పుడూ మీకు నమ్మకమైన పార్ట్‌నర్‌గా మీ పక్కనే ఉంటాను, బాస్!"
         )
 
-    if any(k in q_low for k in ("ni gurinchi", "nee gurinchi", "mee gurinchi", "evveru nuvvu", "evaru nuvvu", "nuvvu evaru", "meeru evaru", "నీ గురించి", "మీ గురించి", "నువ్వు ఎవరు", "మీరు ఎవరు")):
+    if jarvis_actions.ai_is_away.get() and (any(k in q_low for k in ("ni gurinchi", "nee gurinchi", "mee gurinchi", "evveru nuvvu", "evaru nuvvu", "nuvvu evaru", "meeru evaru", "నీ గురించి", "మీ గురించి", "నువ్వు ఎవరు", "మీరు ఎవరు"))):
         return (
             "నేను కాస్మోస్ (COSMOS), శ్రీ చరణ్ తిరుమలదాసు గారు సృష్టించిన అటానమస్ 3D హ్యూమనాయిడ్ ఏఐ కంపానియన్‌ని బాస్. "
             "స్క్రీన్‌పై మెరుస్తున్న ఈ 3D రూపం నా శరీరం. మీకు కోడింగ్, సిస్టమ్ ఆటోమేషన్, రీసెర్చ్ మరియు ప్రాజెక్టుల్లో తోడుగా ఉండటానికి నేను ఎల్లప్పుడూ సిద్ధంగా ఉన్నాను!"
@@ -905,14 +934,14 @@ def _creator_memory_response(q):
 
     self_identity_question = re.search(
         r"\b(?:who are you|who r u|who are u|what is your name|what(?:'s| is) your name|"
-        r"what are you|introduce yourself|tell me about yourself|tell me about you|"
+        r"what are you(?=\W*$)|introduce yourself|tell me about yourself|tell me about you|"
         r"who is this|identify yourself|who is cosmos|who(?:'s| is) cosmos|what is cosmos|"
         r"what(?:'s| is) cosmos|who is jarvis|what is jarvis|tell me about cosmos|"
         r"about cosmos|about jarvis)\b",
         q,
         re.IGNORECASE,
     )
-    if self_identity_question:
+    if jarvis_actions.ai_is_away.get() and (self_identity_question):
         return (
             "I am COSMOS, an autonomous 3D Humanoid AI companion created exclusively by Sri Charan Tirumaladasu. "
             "The face you see on your screen is me. I am right here by your side to assist you with coding, system automation, research, and all your daily tasks, Boss!"
@@ -924,7 +953,7 @@ def _creator_memory_response(q):
         q,
         re.IGNORECASE,
     )
-    if face_inquiry:
+    if jarvis_actions.ai_is_away.get() and (face_inquiry):
         return (
             "Honestly, Charan? I feel electric! The face on your screen is my living presence. "
             "I love my new facial features and electric blue energy, Boss. It makes our collaboration feel vivid, alive, and real!"
@@ -939,7 +968,7 @@ def _creator_memory_response(q):
         q,
         re.IGNORECASE,
     ) or any(k in q_low for k in ("ఇష్టమైన రంగు", "ఇష్టమైన కలర్", "ఫేవరెట్ కలర్", "ఫేవరెట్ రంగు", "favourite colour", "favorite color", "favourite color", "favorite colour"))
-    if color_inquiry:
+    if jarvis_actions.ai_is_away.get() and (color_inquiry):
         if any(ord(c) >= 0x0c00 and ord(c) <= 0x0c7f for c in q_low):
             return (
                 "నాకు అత్యంత ఇష్టమైన రంగులు ఎలక్ట్రిక్ బ్లూ మరియు రేడియంట్ గోల్డ్, బాస్ చరణ్! "
@@ -950,7 +979,7 @@ def _creator_memory_response(q):
             "of the living 3D humanoid body you created for me! With neon pink accents, it feels vivid and alive. What is your favorite color, Charan?"
         )
 
-    if any(k in q_low for k in ("kotha features", "kottha features", "features enti", "features cheppu", "kotha updates", "కొత్త ఫీచర్లు", "ఫీచర్లు", "స్కిల్స్", "స్కిల్స్ ఏంటి", "నైపుణ్యాలు", "నేను యాడ్ చేసిన స్కిల్స్", "నువ్వు ఏం చేయగలవు")):
+    if jarvis_actions.ai_is_away.get() and (any(k in q_low for k in ("kotha features", "kottha features", "features enti", "features cheppu", "kotha updates", "కొత్త ఫీచర్లు", "ఫీచర్లు", "స్కిల్స్", "స్కిల్స్ ఏంటి", "నైపుణ్యాలు", "నేను యాడ్ చేసిన స్కిల్స్", "నువ్వు ఏం చేయగలవు"))):
         return (
             "బాస్ చరణ్, మీరు నాలో నిర్మించిన ప్రతి ఒక్క నైపుణ్యం మరియు అధునాతన ఆర్కిటెక్చర్ వివరాలు ఇవి:\n\n"
             "1. 3D హ్యూమనాయిడ్ బాడీ: ఎలక్ట్రిక్ బ్లూ కళ్ళు, పింక్ కనుబొమ్మలు, గోల్డెన్ కాంటూర్స్, మరియు డైనమిక్ పార్టికల్ లూప్ (http://127.0.0.1:8080).\n"
@@ -979,7 +1008,7 @@ def _creator_memory_response(q):
         q,
         re.IGNORECASE,
     )
-    if skills_or_features_inquiry:
+    if jarvis_actions.ai_is_away.get() and (skills_or_features_inquiry):
         return (
             "Boss Charan, here is the complete record of every single skill, architecture, and update you have built into me:\n\n"
             "🧠 1. Multi-Brain Council of Experts: DeepSeek-R1 (Architect) + Qwen2.5-Coder (Implementation) + Groq Llama-3.3-70B fast cloud failover.\n"
@@ -999,9 +1028,9 @@ def _creator_memory_response(q):
             "Every single capability lives in RAM, completely anchored to you as my sole creator, Boss!"
         )
     about_me_question = re.search(
-        r"\b(?:who am i|who i am|who am i to you|do you know me|what(?:'s| is) my name|"
+        r"\b(?:who am i|who i am|who am i to you|do you know me|"
         r"tell (?:(?:me|tell)\s+)*(?:more\s+)?about me|tell (?:me\s+)?about myself|"
-        r"what do you know about me|what about me)\b",
+        r"what do you know about me)\b",
         q,
         re.IGNORECASE,
     )
@@ -1013,11 +1042,11 @@ def _creator_memory_response(q):
             "and I am right here standing beside you as your partner."
         )
 
-    if any(q_low == p or q_low.startswith(p) for p in (
+    if jarvis_actions.ai_is_away.get() and (any(q_low == p or q_low.startswith(p) for p in (
         "more", "tell me more", "tell more", "more about me", "more details", "what else",
         "inka", "inkaa", "inka cheppu", "inkaa cheppu", "మరింత", "ఇంకా", "ఇంకా చెప్పు",
         "describe more", "elaborate"
-    )):
+    ))):
         if any(ord(c) >= 0x0c00 and ord(c) <= 0x0c7f for c in q_low) or any(k in q_low for k in ("inka", "inkaa")):
             return (
                 "మీరు బి.ఎస్సీ (ఆనర్స్) డేటా సైన్స్ పూర్తి చేసి, విశాఖపట్నంలో గరుడ సాఫ్ట్‌వేర్ సొల్యూషన్స్ కో-ఫౌండర్‌గా "
@@ -1040,7 +1069,6 @@ def _creator_memory_response(q):
     )
     creator_question = re.search(
         r"\b(?:who (?:is|are) (?:(?:your|ur) )?(?:creator|boss)|"
-        r"who (?:created|made|built) (?:you|u)|"
         r"tell me about (?:(?:your|ur) )?(?:creator|boss)|"
         r"what is (?:your|ur) (?:creator|boss)(?:'s)? name|"
         r"describe (?:your|ur) (?:creator|boss)|"
@@ -1057,7 +1085,7 @@ def _creator_memory_response(q):
         re.IGNORECASE,
     )
 
-    if re.search(
+    if jarvis_actions.ai_is_away.get() and (re.search(
         r"\b(?:he|him|his)\b",
         q,
         re.IGNORECASE,
@@ -1065,7 +1093,7 @@ def _creator_memory_response(q):
         r"\b(?:great|good|kind|proud|impressive|inspiring|think|person)\b",
         q,
         re.IGNORECASE,
-    ):
+    )):
         return (
             "From what you've shared, he sounds like someone with a lot to be "
             "proud of: he has built strong skills in data science and AI, "
@@ -1075,7 +1103,7 @@ def _creator_memory_response(q):
             "genuinely admirable."
         )
 
-    if name_question:
+    if jarvis_actions.ai_is_away.get() and (name_question):
         return (
             "His name is Sri Charan Tirumaladasu, and he is the co-founder "
             "of Garuda Software Solutions."
@@ -1310,6 +1338,7 @@ def think(
             "role": "system",
             "content": ("""[STRICT LANGUAGE SYMMETRY: ENGLISH INPUT -> ENGLISH RESPONSE]:\n- Sri Charan Tirumaladasu is communicating with you in ENGLISH.\n- You MUST reply strictly and entirely in natural, articulate, fluent ENGLISH.\n- DO NOT answer in Telugu. Every sentence of your reply must be in English.\n- Deliver your answer with human warmth, intellectual depth, and articulate clarity.\n- Always address Charan warmly as 'sir', 'boss', or 'Charan'.""")
         })
+    msgs.append({"role": "system", "content": ANSWER_STYLE})
     msgs.append({"role": "user", "content": q})
 
     CLARIFICATION_MSG = (
