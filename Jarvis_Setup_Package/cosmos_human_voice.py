@@ -83,7 +83,7 @@ def _measure(audio):
 
 def _begin(text, words, levels=(), sound=""):
     global _speech
-    _speech = {"id": _speech["id"] + 1, "started": time.monotonic() + 0.08, "active": True, "text": text,
+    _speech = {"id": _speech["id"] + 1, "started": time.monotonic() + 0.127, "active": True, "text": text,
                "words": words, "levels": list(levels), "sound": sound}
 
 
@@ -95,7 +95,7 @@ def _init_audio():
     """Initializes pygame mixer at 24000 Hz to match Edge-TTS native output."""
     if not pygame.mixer.get_init():
         try:
-            pygame.mixer.init(frequency=24000, size=-16, channels=2, buffer=2048)
+            pygame.mixer.init(frequency=24000, size=-16, channels=2, buffer=512)
         except Exception:
             try:
                 pygame.mixer.init()

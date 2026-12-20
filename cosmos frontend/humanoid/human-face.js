@@ -369,7 +369,7 @@
     if (!sp) { talk = null; return null; }
     const t0 = at - sp.pos * 1000;
     if (!talk || talk.id !== sp.id) { talk = prepare(sp); talk.t0 = t0; }
-    else talk.t0 += (t0 - talk.t0) * 0.015;       // the server's clock arrives with a jitter that her lips must not follow
+    else if (t0 < talk.t0) talk.t0 += Math.max(-1.5, t0 - talk.t0);   // answers only ever arrive late, so the earliest one is right
     const t = (now - talk.t0) / 1000;
     while (talk.i < talk.words.length - 1 && t >= talk.words[talk.i + 1].t) talk.i++;
     const w = talk.words[talk.i], next = talk.words[talk.i + 1];
@@ -611,10 +611,6 @@
       said = speech(now, demo.speech, demo.at);
     }
 
-    if (video) {
-      video.draw(now, dt, { talk: said ? talk : null, t: said ? (now - talk.t0) / 1000 : 0, feel: said && said.span.feel, hearing: served && !!(window.__cosmos_live.hearing || hisTurn), mid, ground, still: calm.matches });
-      return;
-    }
     const talking = !!said, listening = !talking && st === "listening", thinking = !talking && !listening && st === "talking";
     const pose = POSE[talking ? said.span.feel : listening ? "listen" : thinking ? "muse" : "calm"];
     const want = k => pose[k] || 0, beat = talking ? said.beat : 0;
@@ -649,8 +645,14 @@
     const seen = now - mouse.at < 4000 ? 1 : 0, aim = talking ? said.span : { yaw: 0, pitch: 0, roll: 0 };
     const nod = listening ? 3.5 * Math.max(0, Math.sin(T * 5)) * (Math.sin(T * 0.8) > 0.82 ? 1 : 0) : 0;
     move("yaw", live * (6 * seen * mouse.x + 1.7 * wander(0, 0.41) + aim.yaw + 1.2 * look.x + (talking ? 5 * said.no : 0)), 5.5, 0.8);
-    move("pitch", live * (3 * seen * mouse.y + 1.1 * wander(2, 0.53) + want("pitch") + aim.pitch + 6 * beat + nod), 9, 0.75);
+    move("pitch", live * (3 * seen * mouse.y + 1.1 * wander(2, 0.53) + want("pitch") + aim.pitch + 6 * beat + (video ? 0 : nod)), 9, 0.75);
     move("roll", live * (0.005 * wander(5, 0.3) + want("roll") + aim.roll), 4.5, 0.8);
+
+    if (video) {
+      video.draw(now, dt, { talk: said ? talk : null, t: said ? (now - talk.t0) / 1000 : 0, feel: said && said.span.feel, hearing: served && !!(window.__cosmos_live.hearing || hisTurn),
+        mid, ground, still: calm.matches, move: { yaw: s.yaw, pitch: s.pitch, roll: s.roll, breath } });
+      return;
+    }
 
     // blinks: lids drop fast and rise slowly, the eyes a few milliseconds apart; some are half blinks, some come in pairs
     const lidAt = x => { const c = (x - blink.at) / 75, o = (x - blink.at - 115) / blink.open;

@@ -5457,10 +5457,10 @@ self.onmessage = async (e) => {
 
   <!-- cosmos-human-face -->
 <script>
-/* COSMOS on video: real frames of her, bent by a mesh of tracked points. For every sound she says, lips, cheeks and jaw
-   glide together the way they do in her own film, and the lips and teeth come from the filmed mouths nearest to that shape,
-   each bent to fit it exactly, so nothing is ever swapped. Her head is lined up in every frame: it rests while nobody
-   speaks, and shifts now and then while she talks. Blinks are only her eyelids, laid over whatever she is doing. The data comes from build_video_face.py.
+/* COSMOS on video: one real picture of her, bent by a mesh of tracked points that learned from her own film how lips, cheeks
+   and jaw move together. Nothing is ever faded over anything else: her lips are always her own resting lips, bent open. Behind
+   them is one set of teeth, the upper row fixed to her skull and the lower row riding on the jaw. Her irises move inside the
+   open eyes, each eyebrow lifts by itself, and blinks are only her eyelids. The data comes from build_video_face.py.
    Until it has loaded, or if it cannot, the animated portrait in human-face.js is shown. */
 window.__cosmos_video = async box => {
   const res = await fetch("humanoid/video-face.bin");
@@ -5469,31 +5469,51 @@ window.__cosmos_video = async box => {
   const D = JSON.parse(new TextDecoder().decode(new Uint8Array(buf, 4, size)));
   const at = []; D.lens.reduce((a, l, i) => (at[i] = a, a + l), 4 + size);
   const open = i => createImageBitmap(new Blob([new Uint8Array(buf, at[i], D.lens[i])], { type: "image/webp" }));
-  const [W, H] = D.size, [X0, X1] = D.x, N = D.face.length, [TW, TH] = D.tile, AW = TW * D.cols, AH = TH * Math.ceil(D.mouths.length / D.cols);
-  const [still, atlas, lids, firstFrame] = await Promise.all([open(0), open(1), open(3), open(4 + D.idle - D.first)]);
+  const [W, H] = D.size, [X0, X1] = D.x, N = D.face.length, [TW, TH] = D.teeth;
+  const REST = D.idle - D.first;
+  const [still, teeth, lids, openEyes, her] = await Promise.all([open(0), open(1), open(3), open(4), open(5 + REST)]);
 
   // the mesh
   const V = D.points, net = buf.slice(at[2], at[2] + D.lens[2]);
   const TRI = new Uint16Array(net, 0, D.triangles * 3), FILM = new Int16Array(net, TRI.byteLength, N * V * 2);
-  const MOUTH = new Int16Array(net, TRI.byteLength + FILM.byteLength, D.mouths.length * V * 2);
-  const MOVE = new Float32Array(net, Math.ceil((TRI.byteLength + FILM.byteLength + MOUTH.byteLength) / 4) * 4, 6 * V * 2);
+  const MOVE = new Float32Array(net, Math.ceil((TRI.byteLength + FILM.byteLength) / 4) * 4, 6 * V * 2);
 
   const cv = document.createElement("canvas");
   const gl = cv.getContext("webgl", { alpha: false, antialias: false });
-  if (!gl || gl.getParameter(gl.MAX_TEXTURE_SIZE) < Math.max(AW, AH)) throw new Error("no graphics for the video face");
+  if (!gl || gl.getParameter(gl.MAX_TEXTURE_SIZE) < W) throw new Error("no graphics for the video face");
   const FRAG = `precision highp float;
-  uniform sampler2D uA, uB, uStill, uMouths, uLids;
+  uniform sampler2D uHer, uStill, uTeeth, uLids, uOpen;
   uniform vec4 uEyes; uniform vec3 uLid, uLidLight;      // where her eyes are; lid step, blend to the next, strength
   uniform vec4 uView;          // canvas height, pixels per picture pixel, left, bottom
-  uniform float uMix, uTalk, uTall;
+  uniform float uTall, uJaw;   // uJaw: how far the lower teeth are above their place in the picture of them
   uniform vec3 uFaceX, uFaceY; // picture -> face space, where her head is shown
-  uniform vec3 uAX, uAY, uBX, uBY;   // face space -> picture, where her head is in frame A and frame B
-  uniform vec2 uTile[4]; uniform vec3 uLight[4]; uniform vec4 uPart;
-  varying vec4 vFilm, vM01, vM23; varying float vLip; uniform float uBrow;   // how far each point was moved from its place in the film; its place in each filmed mouth
+  uniform vec3 uAX, uAY;       // face space -> picture, where her head is in the film
+  uniform vec2 uUp[11], uDown[11]; uniform vec3 uLamp; uniform float uTalk;    // the inner edges of her lips
+  uniform vec3 uBrow; uniform vec2 uGaze, uTurn;                  // left brow, right brow, both inner ends; where she looks
+  varying vec2 vFilm;          // how far each point was moved from its place in the film
   const vec2 SIZE = vec2(${W}.0, ${H}.0);
-  vec3 mouth(vec2 f, vec2 tile, vec3 light) {
-    vec2 q = clamp(f - vec2(${D.origin.map(v => v.toFixed(2))}), vec2(1.0), vec2(${TW - 1}.0, ${TH - 1}.0));
-    return texture2D(uMouths, (tile + q) / vec2(${AW}.0, ${AH}.0)).rgb * light;
+  vec3 row(vec2 f, float n) { vec2 q = clamp(f, vec2(1.0), vec2(${TW - 1}.0, ${TH - 1}.0)); return texture2D(uTeeth, vec2(q.x + n * ${TW}.0, q.y) / vec2(${TW * 3}.0, ${TH}.0)).rgb; }
+  vec3 mouth(vec3 her, vec2 f) {                             // what is seen between her lips
+    if (f.x <= uUp[0].x || f.x >= uUp[10].x) return her;
+    float up = 0.0, down = 0.0;
+    for (int i = 0; i < 10; i++) {
+      if (f.x >= uUp[i].x && f.x < uUp[i + 1].x) up = mix(uUp[i].y, uUp[i + 1].y, (f.x - uUp[i].x) / (uUp[i + 1].x - uUp[i].x));
+      if (f.x >= uDown[i].x && f.x < uDown[i + 1].x) down = mix(uDown[i].y, uDown[i + 1].y, (f.x - uDown[i].x) / (uDown[i + 1].x - uDown[i].x));
+    }
+    float gap = down - up, side = abs(f.x - (uUp[0].x + uUp[10].x) * 0.5) / ((uUp[10].x - uUp[0].x) * 0.5);
+    float m = uTalk * smoothstep(0.0, 2.6, f.y - up) * smoothstep(0.0, 2.2, down - f.y) * (1.0 - smoothstep(0.74, 1.0, side));
+    if (m <= 0.0) return her;
+    vec2 q = f - vec2(${D.corner.map(v => v.toFixed(2))}), l = q + vec2(0.0, uJaw);
+    vec3 c = vec3(${D.dark});
+    c = mix(c, row(l, 1.0), row(l, 2.0).g);
+    c = mix(c, row(q, 0.0), row(q, 2.0).r);
+    c *= (1.0 - 0.5 * exp(-max(0.0, f.y - up) / 3.0)) * (1.0 - 0.25 * exp(-max(0.0, down - f.y) / 2.5)) * (1.0 - 0.5 * smoothstep(0.5, 0.98, side)) * (0.86 + 0.2 * smoothstep(2.0, 12.0, gap));
+    return mix(her, c * uLamp, m);
+  }
+  float look(vec2 d, float side, float iris) {               // how much of the iris' movement this place follows
+    vec2 q = d + vec2(${D.eye[0] / 2}.0, ${D.eye[1] / 2}.0);
+    if (q.x < 1.0 || q.y < 1.0 || q.x > ${D.eye[0] - 1}.0 || q.y > ${D.eye[1] - 1}.0) return 0.0;
+    return texture2D(uOpen, vec2(q.x + side * ${D.eye[0]}.0, q.y) / vec2(${D.eye[0] * 2}.0, ${D.eye[1]}.0)).r * (1.0 - smoothstep(13.0, 31.0, abs(d.x - iris - uGaze.x)));
   }
   vec3 eyelid(vec3 her, vec2 d, float side) {
     float m = uLid.z * (1.0 - smoothstep(0.62, 1.0, length((d + vec2(0.0, 4.0)) / vec2(54.0, 32.0))));
@@ -5511,23 +5531,23 @@ window.__cosmos_video = async box => {
     float live = smoothstep(${X0}.0, ${X0 + 30}.0, p.x) * smoothstep(${X1}.0, ${X1 - 30}.0, p.x);
     if (live > 0.0) {
       vec2 f = vec2(dot(uFaceX, vec3(p, 1.0)), dot(uFaceY, vec3(p, 1.0)));
+      f -= uTurn * exp(-pow(f.x / 120.0, 2.0) - pow((f.y + 62.0) / 140.0, 2.0));
       float head = 1.0 - smoothstep(1.0, 2.0, length((f - vec2(0.0, -70.0)) / vec2(185.0, 215.0)));      // the room and the shoulders stay
-      f.y += uBrow * exp(-pow((f.y - (uEyes.y + uEyes.w) * 0.5 + 44.0) / 24.0, 2.0)) * (1.0 - smoothstep(95.0, 150.0, abs(f.x)));      // her brows
-      vec3 fa = vec3(f + vFilm.xy, 1.0), fb = vec3(f + vFilm.zw, 1.0);
-      vec2 a = mix(p, vec2(dot(uAX, fa), dot(uAY, fa)), head), b = mix(p, vec2(dot(uBX, fb), dot(uBY, fb)), head);
-      vec2 o = vec2(${X0}.0, 0.0), z = vec2(${X1 - X0}.0, SIZE.y);
-      vec3 her = mix(texture2D(uA, (a - o) / z).rgb, texture2D(uB, (b - o) / z).rgb, uMix);
-      float k = uTalk * smoothstep(0.0, 0.85, vLip);
-      if (k > 0.0) her = mix(her, mouth(vM01.xy, uTile[0], uLight[0]) * uPart.x + mouth(vM01.zw, uTile[1], uLight[1]) * uPart.y
-        + mouth(vM23.xy, uTile[2], uLight[2]) * uPart.z + mouth(vM23.zw, uTile[3], uLight[3]) * uPart.w, k);
+      float brow = exp(-pow((f.y - (uEyes.y + uEyes.w) * 0.5 + 44.0) / 24.0, 2.0)) * (1.0 - smoothstep(95.0, 150.0, abs(f.x)));
+      f.y += (mix(uBrow.x, uBrow.y, smoothstep(-28.0, 28.0, f.x)) + uBrow.z * exp(-f.x * f.x / 2600.0)) * brow;
+      vec2 g = f - uGaze * (look(f - uEyes.xy, 0.0, ${D.iris[0][0].toFixed(1)}) + look(f - uEyes.zw, 1.0, ${D.iris[1][0].toFixed(1)}));
+      vec3 fa = vec3(g + vFilm, 1.0);
+      vec2 a = mix(p, vec2(dot(uAX, fa), dot(uAY, fa)), head);
+      vec3 her = texture2D(uHer, (a - vec2(${X0}.0, 0.0)) / vec2(${X1 - X0}.0, SIZE.y)).rgb;
+      if (uTalk > 0.0) her = mouth(her, f);
       if (uLid.z > 0.0) her = eyelid(eyelid(her, f - uEyes.xy, 0.0), f - uEyes.zw, 1.0);
       c = mix(c, her, live);
     }
     c = mix(vec3(0.085, 0.060, 0.048), c, mix(1.0, smoothstep(0.0, 130.0, p.y), uTall));
     gl_FragColor = vec4(c * (1.0 - 0.6 * under), 1.0);
   }`;
-  let U, pool, stillTex, atlasTex, lidTex, quad, mesh, index, slot;
-  const VERT = "attribute vec3 a; attribute vec4 film, m01, m23; varying vec4 vFilm, vM01, vM23; varying float vLip; void main(){ vLip = a.z; vFilm = film; vM01 = m01; vM23 = m23; gl_Position = vec4(a.xy, 0.0, 1.0); }";
+  let U, skins, quad, mesh, index, slot;
+  const VERT = "attribute vec2 a, film; varying vec2 vFilm; void main(){ vFilm = film; gl_Position = vec4(a, 0.0, 1.0); }";
   function texture(img) {
     const t = gl.createTexture();
     gl.bindTexture(gl.TEXTURE_2D, t);
@@ -5548,42 +5568,16 @@ window.__cosmos_video = async box => {
     gl.bindBuffer(gl.ARRAY_BUFFER, quad);
     gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, index); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, TRI, gl.STATIC_DRAW);
-    slot = ["a", "film", "m01", "m23"].map(n => gl.getAttribLocation(prog, n));
+    slot = ["a", "film"].map(n => gl.getAttribLocation(prog, n));
     gl.enableVertexAttribArray(slot[0]);
     U = n => U[n] || (U[n] = gl.getUniformLocation(prog, n));
-    ["uA", "uB", "uStill", "uMouths", "uLids"].forEach((n, i) => gl.uniform1i(U(n), i));
-    stillTex = texture(still); atlasTex = texture(atlas); lidTex = texture(lids);
-    pool = [0, 1, 2, 3].map(() => ({ tex: texture(firstFrame), frame: -1, used: 0 }));
+    ["uHer", "uStill", "uTeeth", "uLids", "uOpen"].forEach((n, i) => gl.uniform1i(U(n), i));
+    skins = [her, still, teeth, lids, openEyes].map(texture);
   }
   setup();
   let lost = false;
   cv.addEventListener("webglcontextlost", e => { e.preventDefault(); lost = true; });
   cv.addEventListener("webglcontextrestored", () => { setup(); lost = false; });
-
-  // ---- her frames: opened shortly before they are needed ----
-  const bitmaps = new Map();       // frame -> picture, or null while it is being opened
-  function want(i) {
-    if (i < 0 || i >= N || bitmaps.has(i)) return;
-    bitmaps.set(i, null);
-    open(4 + i).then(b => bitmaps.set(i, b), () => bitmaps.delete(i));
-  }
-  let tick = 0;
-  function frameTexture(i) {
-    let t = pool.find(t => t.frame === i);
-    if (!t) {
-      const b = bitmaps.get(i); if (!b) return null;
-      t = pool.reduce((a, b) => a.used < b.used ? a : b);
-      gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, t.tex); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB, gl.RGB, gl.UNSIGNED_BYTE, b);
-      t.frame = i;
-    }
-    t.used = ++tick;
-    return t.tex;
-  }
-
-  // Her whole face is always this one frame of the film, bent. Skin from several frames never matches exactly, and
-  // mixing it shimmers; only lips and teeth come from other frames.
-  const REST = D.idle - D.first, pos = REST;
-  want(REST); want(REST + 1);
 
   // ---- the shape of her mouth at any moment of the speech: [opening, width], always gliding ----
   function aim(track, t) {
@@ -5617,17 +5611,10 @@ window.__cosmos_video = async box => {
   function plan(talk) {
     const track = talk.track, n = Math.ceil(((track.length ? track[track.length - 1].t : 0) + 0.6) * RATE), O = [], Q = [], S = [];
     for (let i = 0; i < n; i++) { const [a, b, shut] = aim(track, i / RATE); O.push(a); Q.push(b); S.push(1 + 5 * shut * shut); }
-    path = { of: talk, o: smooth(O, S, 45), w: smooth(Q, S.map(() => 1), 160) };
-  }
-  const near = D.mouths.map(m => [3.2 * Math.sqrt(m[0]), 0.4 * m[1]]);
-  const weight = near.map((_, n) => n ? 0 : 1);
-  function parts(o, w, dt) {                      // the filmed mouths nearest to this shape, and how much of each
-    const x = 3.2 * Math.sqrt(o), y = 0.4 * w;
-    const d = near.map(m => (m[0] - x) ** 2 + (m[1] - y) ** 2), least = Math.min(...d), g = d.map(q => Math.exp((least - q) / 1.2));
-    const all = g.reduce((a, v) => a + v, 0), calm = 1 - Math.exp(-dt * 16);              // teeth must not flicker either
-    g.forEach((v, n) => { weight[n] += (v / all - weight[n]) * calm; });
-    const top = weight.map((v, n) => [n, v]).sort((a, b) => b[1] - a[1]).slice(0, 5), sum = top.slice(0, 4).reduce((a, v) => a + v[1] - top[4][1], 0) || 1;
-    return top.slice(0, 4).map(([n, v]) => [n, (v - top[4][1]) / sum]);
+    const beats = [];                        // the loudest, most open syllables, some time apart: there her brows lift
+    for (const e of [...track].sort((a, b) => b.jaw * b.l - a.jaw * a.l)) if (beats.every(b => Math.abs(b.t - e.t) > 1.9) && beats.length < n / RATE / 2)
+      beats.push({ t: e.t - 0.28, high: 2 + 3.5 * Math.random(), lean: (Math.random() - 0.5) * 1.1, long: 0.9 + 0.5 * Math.random() });
+    path = { of: talk, beats, o: smooth(O, S, 45), w: smooth(Q, S.map(() => 1), 160) };
   }
   // ---- blinks: shut quickly, open more slowly, at uneven times, now and then twice ----
   let blinkFrom = 0, nextBlink = performance.now() + 1500, depth = 1;
@@ -5640,49 +5627,48 @@ window.__cosmos_video = async box => {
     return depth * (t < 85 ? soft(t / 85) : t < 125 ? 1 : t < 300 ? 1 - soft((t - 125) / 175) : 0);
   }
 
-  // ---- her head while she talks: it settles into a new position, stays there a moment, and shifts again ----
-  const head = { b: 0, vb: 0, x: 0, y: 0, r: 0, vx: 0, vy: 0, vr: 0, to: [0, 0, 0, 0], at: 0 };
-  // While he speaks she listens the way people do: head a little to one side, brows up, and now and then a small slow nod.
-  let nodFrom = -1e9, nodAt = 0, nods = 1, nod = 0, was = null;
-  function pose(now, dt, mode) {
-    const talking = mode === "talk";
-    if (mode !== was) { was = mode; head.at = 0; nodAt = now + 1300 + 1500 * Math.random(); }
-    if (mode === "listen") {
-      if (now > head.at) {
-        head.at = now + 3000 + 3000 * Math.random();
-        const side = (Math.random() < 0.5 ? -1 : 1) * (0.5 + 0.5 * Math.random());
-        head.to = [side * 4, 1.5 * Math.random(), side * 0.02, 1.5 + 3.5 * Math.random()];
-      }
-      if (now > nodAt) { nodFrom = now; nods = Math.random() < 0.35 ? 2 : 1; nodAt = now + nods * 750 + 2600 + 3200 * Math.random(); }
-    } else if (!talking) { head.to = [0, 0, 0, 0]; head.at = 0; }
-    else if (now > head.at) {
-      head.at = now + 3200 + 3500 * Math.random();
-      const side = (Math.random() * 2 - 1) * 4;
-      head.to = [side, (Math.random() * 2 - 1) * 1.8, side * 0.0022 + (Math.random() * 2 - 1) * 0.008, Math.random() < 0.6 ? 5.5 * Math.random() : 0];
+  // ---- her eyes and eyebrows ----
+  const swift = x => x * x * (3 - 2 * x), face = { gx: 0, gy: 0, tx: 0, ty: 0, at: 0, away: false, l: 0, r: 0, inner: 0, flash: -1e9, next: 0, lean: 0 };
+  const BROWS = { wow: [4.5, 0], happy: [2.5, 0], ask: [3.5, 1], sorry: [-0.5, 4.5], worry: [-1.5, 4], think: [1, 2], explain: [2.5, 0] };
+  function live(now, dt, talk, t, feel, hearing) {
+    if (now > face.at) {                     // eyes jump, then stay: mostly on him, with tiny shifts; now and then a short look away
+      face.away = !face.away && Math.random() < (talk ? 0.24 : hearing ? 0.05 : 0.14);
+      face.tx = face.away ? (Math.random() < 0.5 ? -1 : 1) * (4 + 2.5 * Math.random()) : (Math.random() * 2 - 1) * 1.3;
+      face.ty = face.away ? (Math.random() * 2 - 1.2) * 1.4 : (Math.random() * 2 - 1) * 0.5;
+      if (face.away && Math.random() < 0.35) nextBlink = now;                 // people often blink as they look away
+      face.at = now + (face.away ? 450 + 700 * Math.random() : 700 + 2200 * Math.random());
     }
-    const t = (now - nodFrom) / 750;                                     // a nod that began is always finished
-    nod = t < nods ? (t < 1 ? 4.5 : 2.8) * Math.sin(Math.PI * t) ** 2 : 0;
-    ["x", "y", "r", "b"].forEach((k, n) => {
-      const v = "v" + k, q = 3;
-      head[v] += ((head.to[n] - head[k]) * q * q - 2 * q * head[v]) * dt; head[k] += head[v] * dt;
-      if (!mode && Math.abs(head[k]) < (n === 2 ? 0.0001 : 0.03) && Math.abs(head[v]) < (n === 2 ? 0.0004 : 0.1)) head[k] = head[v] = 0;
-    });
+    const jump = 1 - Math.exp(-dt * 45); face.gx += (face.tx - face.gx) * jump; face.gy += (face.ty - face.gy) * jump;
+    let [up, inner] = (talk && BROWS[feel]) || [hearing ? 1.8 : 0, 0], left = 0, right = 0;
+    if (talk && path && path.of === talk) for (const b of path.beats) {
+      const x = (t - b.t) / b.long; if (x <= 0 || x >= 1) continue;
+      const k = b.high * (x < 0.3 ? swift(x / 0.3) : x < 0.5 ? 1 : 1 - swift((x - 0.5) / 0.5));
+      left += k * (1 + b.lean); right += k * (1 - b.lean);
+    } else {
+      if (now > face.next) { face.flash = face.next ? now : -1e9; face.next = now + 3500 + 5000 * Math.random(); face.lean = (Math.random() - 0.5) * 1.2; }
+      const x = (now - face.flash) / 900, k = x > 0 && x < 1 ? (hearing ? 4 : 2) * Math.sin(Math.PI * x) ** 2 : 0;
+      left = k * (1 + face.lean); right = k * (1 - face.lean);
+    }
+    const ease = 1 - Math.exp(-dt * 14);
+    face.l += (up + left - face.l) * ease; face.r += (up + right - face.r) * ease; face.inner += (inner - face.inner) * (1 - Math.exp(-dt * 5));
   }
-  const corners = new Float32Array(V * 15);
+  // Her head moves as human-face.js says: it drifts, dips on stressed words and tilts with the feeling. A part of the
+  // movement shifts the whole head, the rest only what is nearer to us, the middle of the face, and so it seems to turn.
+  const near = (x, y) => Math.exp(-((x / 120) ** 2) - ((y + 62) / 140) ** 2);
+  const corners = new Float32Array(V * 4), ring = { up: new Float32Array(22), down: new Float32Array(22) };
 
   const invert = ([a, b, c, d, e, f]) => { const q = a * e - b * d; return [e / q, -b / q, (b * f - c * e) / q, -d / q, a / q, (c * d - a * f) / q]; };
   // where her head is shown: its average place in the film
   const usual = D.face.slice(D.moods.talk[0] - D.first, REST).map(invert), home = usual[0].map((_, n) => usual.reduce((s, m) => s + m[n], 0) / usual.length);
   const GLAD = { wow: 4, happy: 4, sorry: -3, worry: -3 };       // a feeling widens or narrows her mouth
-  let shown = 0, o = 0, w = 60;
+  let shown = 0, o = 0, w = 60, seen = [0, 0, 0];
   box.prepend(cv);
   Object.assign(cv.style, { left: 0, top: 0, width: "100%", height: "100%" });
-  const tile = k => [k % D.cols * TW, Math.floor(k / D.cols) * TH];
 
   return {
-    mouth: () => [o, w, shown, pos + D.first, head.x, head.y + nod, head.r],      // for testing
+    mouth: () => [o, w, shown, D.idle, ...seen, face.gx, face.gy, face.l, face.r],      // for testing
     /** talk: the line being said ({track}) or null; t: seconds into it; mid, ground: where she sits in the window */
-    draw(now, dt, { talk, t, feel, hearing, mid, ground, still: frozen }) {
+    draw(now, dt, { talk, t, feel, hearing, mid, ground, still: frozen, move }) {
       if (lost) return;
       const ease = (v, to, rate) => v + (to - v) * (1 - Math.exp(-dt * rate));
       if (talk) {
@@ -5693,57 +5679,54 @@ window.__cosmos_video = async box => {
         o = ease(o, o1, 55); w = ease(w, w1 + (GLAD[feel] || 0), 18);
       } else o = ease(o, 0, 12);
       shown = talk ? Math.min(1, shown + dt * 5) : Math.max(0, shown - dt * 3);
-      pose(now, dt, frozen ? null : talk ? "talk" : hearing ? "listen" : null);
+      const turnX = 0.6 * move.yaw, turnY = 0.6 * move.pitch; seen = [0.4 * move.yaw, 0.4 * move.pitch, move.roll];
+      if (!frozen) live(now, dt, talk, t, feel, hearing);
 
       // on an upright phone she sits further back, and the picture fades out above her
-      const tall = ground / H > innerWidth / 470, k = tall ? innerWidth / 470 : Math.max(ground / H, innerWidth / 1900), px = Math.min(devicePixelRatio || 1, 1.35 / k);
+      const tall = ground / H > innerWidth / 470, k = (tall ? innerWidth / 470 : Math.max(ground / H, innerWidth / 1900)) * (1 + move.breath), px = Math.min(devicePixelRatio || 1, 1.35 / k);
       const cw = Math.round(innerWidth * px), h = Math.round(innerHeight * px);
       if (cv.width !== cw || cv.height !== h) { cv.width = cw; cv.height = h; gl.viewport(0, 0, cw, h); }
-      const i = REST, x = 0, A = frameTexture(i), B = frameTexture(i + 1);
-      if (!A || !B) return;
-      [A, B, stillTex, atlasTex, lidTex].forEach((tex, n) => { gl.activeTexture(gl.TEXTURE0 + n); gl.bindTexture(gl.TEXTURE_2D, tex); });
-      const a = D.face[i], b = D.face[i + 1], F = a.map((v, n) => v + (b[n] - v) * x);
-      const light = m => D.mouths[m].slice(2, 5).map((v, n) => Math.max(0.8, Math.min(1.25, F[6 + n] / v)));
+      const i = REST, F = D.face[i];
+      skins.forEach((tex, n) => { gl.activeTexture(gl.TEXTURE0 + n); gl.bindTexture(gl.TEXTURE_2D, tex); });
       gl.uniform4f(U("uView"), h, k * px, (mid - D.centre[0] * k) * px, ground * px);
-      gl.uniform1f(U("uMix"), x); gl.uniform1f(U("uTall"), tall ? 1 : 0); gl.uniform1f(U("uTalk"), 0);
+      gl.uniform1f(U("uTall"), tall ? 1 : 0); gl.uniform1f(U("uTalk"), 0);
       // while she talks her head lives with her voice; while she waits it rests
-      const P = [...home], r = head.r, cx = home[2], cy = home[5];
+      const P = [...home], r = move.roll, cx = home[2], cy = home[5];
       P[0] = home[0] - r * home[3]; P[1] = home[1] - r * home[4]; P[3] = home[3] + r * home[0]; P[4] = home[4] + r * home[1];
-      P[2] = cx + head.x; P[5] = cy + head.y + nod;
-      const show = invert(P), inA = invert(a), inB = invert(b);
+      P[2] = cx + seen[0]; P[5] = cy + seen[1];
+      const show = invert(P), inA = invert(F);
       gl.uniform3f(U("uFaceX"), ...show.slice(0, 3)); gl.uniform3f(U("uFaceY"), ...show.slice(3));
-      gl.uniform3f(U("uAX"), ...inA.slice(0, 3)); gl.uniform3f(U("uAY"), ...inA.slice(3)); gl.uniform3f(U("uBX"), ...inB.slice(0, 3)); gl.uniform3f(U("uBY"), ...inB.slice(3));
-      gl.uniform1f(U("uBrow"), head.b);
+      gl.uniform3f(U("uAX"), ...inA.slice(0, 3)); gl.uniform3f(U("uAY"), ...inA.slice(3));
+      gl.uniform3f(U("uBrow"), face.l, face.r, face.inner); gl.uniform2f(U("uGaze"), face.gx, face.gy); gl.uniform2f(U("uTurn"), turnX, turnY);
       const shut = lid(now, !!talk) * (D.lids - 1), at0 = Math.min(D.lids - 2, Math.floor(shut));
       gl.uniform3f(U("uLid"), at0, shut - at0, Math.min(1, shut * 2.5));
-      gl.uniform4f(U("uEyes"), ...D.eyes[i].map((v, n) => v + (D.eyes[i + 1][n] - v) * x));
+      gl.uniform4f(U("uEyes"), ...D.eyes[i]);
       gl.uniform3f(U("uLidLight"), ...D.face[D.open].slice(6).map((v, n) => Math.max(0.85, Math.min(1.18, F[6 + n] / v))));
-      gl.bindBuffer(gl.ARRAY_BUFFER, quad); gl.vertexAttribPointer(slot[0], 2, gl.FLOAT, false, 0, 0);      // z is 0: no lips here
-      for (const n of [1, 2, 3]) { gl.disableVertexAttribArray(slot[n]); gl.vertexAttrib4f(slot[n], 0, 0, 0, 0); }
+      gl.bindBuffer(gl.ARRAY_BUFFER, quad); gl.vertexAttribPointer(slot[0], 2, gl.FLOAT, false, 0, 0);
+      gl.disableVertexAttribArray(slot[1]); gl.vertexAttrib2f(slot[1], 0, 0);
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
       if (!shown) return;
 
       // her lower face, bent to the sound she is making
-      const amount = shown * shown * (3 - 2 * shown), use = parts(o, w, dt), kp = k * px, left = (mid - D.centre[0] * k) * px, low = ground * px;
-      const turn = [0, 1].map(n => D.turn[i][n] + (D.turn[i + 1][n] - D.turn[i][n]) * x), by = [1, o, w - 60, o * o / 10, turn[0], turn[1]], S = V * 2;
+      const amount = shown * shown * (3 - 2 * shown), kp = k * px, left = (mid - D.centre[0] * k) * px, low = ground * px, S = V * 2;
+      const by = [1, o, w - 60, o * o / 10, ...D.turn[i]], spot = new Float32Array(S);
       for (let v = 0; v < V; v++) {
-        const at = [0, 0], n = v * 15;
+        const n = v * 4, y = Math.max(0, Math.min(1, (FILM[i * S + v * 2 + 1] / 64 + 112) / 50)), part = amount * y * y * (3 - 2 * y);
         for (const c of [0, 1]) {
-          const e = v * 2 + c, fa = FILM[i * S + e] / 64, fb = FILM[(i + 1) * S + e] / 64, film = fa + (fb - fa) * x;
+          const e = v * 2 + c, film = FILM[i * S + e] / 64;
           let m = 0; for (let q = 0; q < 6; q++) m += by[q] * MOVE[q * S + e];
-          if (c === 0) at[2] = FILM[i * S + e + 1] / 64;
-          const y = Math.max(0, Math.min(1, (at[2] + 112) / 50)), l = film + (m - film) * amount * y * y * (3 - 2 * y);
-          at[c] = l; corners[n + 3 + c] = fa - l; corners[n + 5 + c] = fb - l;
-          use.forEach(([j], q) => { corners[n + 7 + q * 2 + c] = MOUTH[j * S + e] / 64; });
+          spot[e] = film + (m - film) * part; corners[n + 2 + c] = film - spot[e];
         }
-        const X = (P[0] * at[0] + P[1] * at[1] + P[2]) * kp + left, Y = (P[3] * at[0] + P[4] * at[1] + P[5] - H) * kp + low;
-        corners[n] = X / cw * 2 - 1; corners[n + 1] = 1 - Y / h * 2; corners[n + 2] = D.lips[v];
+        const fx = spot[v * 2], fy = spot[v * 2 + 1], d = near(fx, fy), sx = fx + turnX * d, sy = fy + turnY * d;
+        const X = (P[0] * sx + P[1] * sy + P[2]) * kp + left, Y = (P[3] * sx + P[4] * sy + P[5] - H) * kp + low;
+        corners[n] = X / cw * 2 - 1; corners[n + 1] = 1 - Y / h * 2;
       }
+      for (const side of ["up", "down"]) D[side].forEach((v, n) => { ring[side][n * 2] = spot[v * 2]; ring[side][n * 2 + 1] = spot[v * 2 + 1]; });
       gl.bindBuffer(gl.ARRAY_BUFFER, mesh); gl.bufferData(gl.ARRAY_BUFFER, corners, gl.DYNAMIC_DRAW);
-      gl.vertexAttribPointer(slot[0], 3, gl.FLOAT, false, 60, 0);
-      [1, 2, 3].forEach(n => { gl.enableVertexAttribArray(slot[n]); gl.vertexAttribPointer(slot[n], 4, gl.FLOAT, false, 60, 16 * n - 4); });
-      gl.uniform1f(U("uTalk"), amount); gl.uniform4f(U("uPart"), ...use.map(u => u[1]));
-      gl.uniform2fv(U("uTile[0]"), use.flatMap(u => tile(u[0]))); gl.uniform3fv(U("uLight[0]"), use.flatMap(u => light(u[0])));
+      gl.enableVertexAttribArray(slot[1]); gl.vertexAttribPointer(slot[0], 2, gl.FLOAT, false, 16, 0); gl.vertexAttribPointer(slot[1], 2, gl.FLOAT, false, 16, 8);
+      gl.uniform1f(U("uTalk"), amount); gl.uniform1f(U("uJaw"), D.jaw - ring.down[11]);
+      gl.uniform2fv(U("uUp[0]"), ring.up); gl.uniform2fv(U("uDown[0]"), ring.down);
+      gl.uniform3f(U("uLamp"), ...D.lamp.map((v, n) => Math.max(0.8, Math.min(1.25, F[6 + n] / v))));
       gl.drawElements(gl.TRIANGLES, TRI.length, gl.UNSIGNED_SHORT, 0);
     },
   };
@@ -6119,7 +6102,7 @@ window.__cosmos_video = async box => {
     if (!sp) { talk = null; return null; }
     const t0 = at - sp.pos * 1000;
     if (!talk || talk.id !== sp.id) { talk = prepare(sp); talk.t0 = t0; }
-    else talk.t0 += (t0 - talk.t0) * 0.015;       // the server's clock arrives with a jitter that her lips must not follow
+    else if (t0 < talk.t0) talk.t0 += Math.max(-1.5, t0 - talk.t0);   // answers only ever arrive late, so the earliest one is right
     const t = (now - talk.t0) / 1000;
     while (talk.i < talk.words.length - 1 && t >= talk.words[talk.i + 1].t) talk.i++;
     const w = talk.words[talk.i], next = talk.words[talk.i + 1];
@@ -6361,10 +6344,6 @@ window.__cosmos_video = async box => {
       said = speech(now, demo.speech, demo.at);
     }
 
-    if (video) {
-      video.draw(now, dt, { talk: said ? talk : null, t: said ? (now - talk.t0) / 1000 : 0, feel: said && said.span.feel, hearing: served && !!(window.__cosmos_live.hearing || hisTurn), mid, ground, still: calm.matches });
-      return;
-    }
     const talking = !!said, listening = !talking && st === "listening", thinking = !talking && !listening && st === "talking";
     const pose = POSE[talking ? said.span.feel : listening ? "listen" : thinking ? "muse" : "calm"];
     const want = k => pose[k] || 0, beat = talking ? said.beat : 0;
@@ -6399,8 +6378,14 @@ window.__cosmos_video = async box => {
     const seen = now - mouse.at < 4000 ? 1 : 0, aim = talking ? said.span : { yaw: 0, pitch: 0, roll: 0 };
     const nod = listening ? 3.5 * Math.max(0, Math.sin(T * 5)) * (Math.sin(T * 0.8) > 0.82 ? 1 : 0) : 0;
     move("yaw", live * (6 * seen * mouse.x + 1.7 * wander(0, 0.41) + aim.yaw + 1.2 * look.x + (talking ? 5 * said.no : 0)), 5.5, 0.8);
-    move("pitch", live * (3 * seen * mouse.y + 1.1 * wander(2, 0.53) + want("pitch") + aim.pitch + 6 * beat + nod), 9, 0.75);
+    move("pitch", live * (3 * seen * mouse.y + 1.1 * wander(2, 0.53) + want("pitch") + aim.pitch + 6 * beat + (video ? 0 : nod)), 9, 0.75);
     move("roll", live * (0.005 * wander(5, 0.3) + want("roll") + aim.roll), 4.5, 0.8);
+
+    if (video) {
+      video.draw(now, dt, { talk: said ? talk : null, t: said ? (now - talk.t0) / 1000 : 0, feel: said && said.span.feel, hearing: served && !!(window.__cosmos_live.hearing || hisTurn),
+        mid, ground, still: calm.matches, move: { yaw: s.yaw, pitch: s.pitch, roll: s.roll, breath } });
+      return;
+    }
 
     // blinks: lids drop fast and rise slowly, the eyes a few milliseconds apart; some are half blinks, some come in pairs
     const lidAt = x => { const c = (x - blink.at) / 75, o = (x - blink.at - 115) / blink.open;
