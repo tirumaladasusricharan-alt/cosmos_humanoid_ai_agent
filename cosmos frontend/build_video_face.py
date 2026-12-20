@@ -100,6 +100,11 @@ for t in sub.getTriangleList():
     if None not in ids and len(set(ids)) == 3 and np.abs(t).max() < 300:
         triangles.append(ids)
 
+# only the lips and what is between them are taken from other frames
+LIPS = {
+    61, 146, 91, 181, 84, 17, 314, 405, 321, 375, 291, 409, 270, 269, 267, 0, 37, 39, 40, 185,          # outer edge
+    78, 95, 88, 178, 87, 14, 317, 402, 318, 324, 308, 415, 310, 311, 312, 13, 82, 81, 80, 191}         # inner edge
+
 # how every point moves with the opening and the width of her mouth, and with the turn of her head (seen in her nose)
 turn = flat[:, 1] - flat[MOUTHS, 1].mean(0)
 def features(i): return np.stack([np.ones(len(i)), gap[i], wide[i] - 60, gap[i] ** 2 / 10, turn[i, 0], turn[i, 1]], 1)
@@ -137,7 +142,7 @@ for side in (0, 1):
 
 still = np.median(np.array(frames[FIRST::6]), axis=0).astype(np.uint8)[:, :WIDTH]
 blobs = [webp(still, 80), webp(atlas, 90), net, webp(lids, 90)] + [webp(frames[i][:, X0:X1], 74) for i in range(FIRST, n)]
-head = {"fps": fps, "size": [WIDTH, frames[0].shape[0]], "x": [X0, X1], "first": FIRST, "moods": MOODS, "idle": IDLE, "lids": len(LIDS), "eye": EYE, "open": LIDS[0] - FIRST, "eyes": [[round(float(v), 2) for v in e.ravel()] for e in eye[FIRST:]], "points": int(points.shape[1]), "triangles": len(triangles), "turn": [[round(float(v), 2) for v in t] for t in turn[FIRST:]], "tile": TILE, "cols": COLS, "origin": [float(o) for o in origin],
+head = {"fps": fps, "size": [WIDTH, frames[0].shape[0]], "x": [X0, X1], "first": FIRST, "moods": MOODS, "idle": IDLE, "lids": len(LIDS), "eye": EYE, "open": LIDS[0] - FIRST, "eyes": [[round(float(v), 2) for v in e.ravel()] for e in eye[FIRST:]], "lips": [1 if v in LIPS or (abs(mean[v, 0]) < 60 and -14 < mean[v, 1] < 16) else 0 for v in use] + [0] * len(edge), "points": int(points.shape[1]), "triangles": len(triangles), "turn": [[round(float(v), 2) for v in t] for t in turn[FIRST:]], "tile": TILE, "cols": COLS, "origin": [float(o) for o in origin],
         "centre": [round(float(v)) for v in marks[150:].mean(0)[1]], "mouths": mouths, "lens": [len(b) for b in blobs],
         "face": [[round(float(v), 5) for v in to_face[i].ravel()] + [round(float(v), 1) for v in light[i]] for i in range(FIRST, n)]}
 text = json.dumps(head, separators=(",", ":")).encode()

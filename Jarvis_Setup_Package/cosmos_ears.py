@@ -11,6 +11,8 @@ from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 
 END_SILENCE = 0.75    # seconds of quiet that end his turn
+SHORTEST = 0.15       # less voice than this after the beginning is a click or a knock
+EARLY = 0.2           # after this much quiet his words are already being written down, in case he has finished
 START_SPEECH = 0.12   # seconds of voice that begin it
 PREROLL = 0.5
 MAX_TURN = 30
@@ -23,7 +25,7 @@ class TurnTaker:
     def __init__(self, dt, levels=()):
         self.dt = dt
         self.levels = deque(levels, maxlen=max(10, int(8 / dt)))
-        self.voice = self.silence = self.again = 0.0
+        self.voice = self.silence = self.again = self.spoken = 0.0
         self.talking = False
         self.his = deque(maxlen=int(4 / dt))      # how loud he has been in the last seconds of his turn
 
@@ -48,6 +50,7 @@ class TurnTaker:
             keep = max(keep, 0.28 * sorted(self.his)[int(len(self.his) * 0.9)])
         if level > keep:                 # a single knock does not count as him going on
             self.again += self.dt
+            self.spoken += self.dt
             if self.again >= 0.1:
                 self.silence = 0.0
         else:
@@ -57,6 +60,7 @@ class TurnTaker:
 
 
 _levels = deque(maxlen=400)
+he_speaks = False     # for her face: she tilts and nods while he is talking
 
 
 def listen(source, timeout, carry_on, already_talking=False):
@@ -64,14 +68,16 @@ def listen(source, timeout, carry_on, already_talking=False):
     import audioop
     import speech_recognition as sr
 
+    global he_speaks
     dt = source.CHUNK / source.SAMPLE_RATE
     turn = TurnTaker(dt, _levels)
     turn.talking = already_talking
-    chunks, waited = deque(), 0.0
+    chunks, waited, early = deque(), 0.0, None
     while carry_on():
         data = source.stream.read(source.CHUNK)
         chunks.append(data)
         state = turn.feed(audioop.rms(data, source.SAMPLE_WIDTH))
+        he_speaks = state == "talking" and turn.spoken >= SHORTEST
         if state == "quiet":
             waited += dt
             while len(chunks) * dt > PREROLL:
@@ -79,9 +85,20 @@ def listen(source, timeout, carry_on, already_talking=False):
             if waited >= timeout:
                 break
         elif state == "done" or len(chunks) * dt > MAX_TURN:
+            if turn.spoken < SHORTEST and not already_talking:
+                turn, early = TurnTaker(dt, turn.levels), None
+                continue
             _levels.extend(turn.levels)
-            return sr.AudioData(b"".join(chunks), source.SAMPLE_RATE, source.SAMPLE_WIDTH)
+            audio = sr.AudioData(b"".join(chunks), source.SAMPLE_RATE, source.SAMPLE_WIDTH)
+            audio.early = early
+            print(f"[COSMOS EARS]: a turn of {len(chunks) * dt:.1f}s, {turn.spoken:.1f}s of it voice, loudness {sorted(turn.his)[int(len(turn.his) * 0.9)] if turn.his else 0}, room {turn.noise(0.8)}", flush=True)
+            return audio
+        elif turn.silence == 0.0:
+            early = None                  # he went on
+        elif early is None and turn.silence >= EARLY and (turn.spoken >= SHORTEST or already_talking):
+            early = _early_pool.submit(transcribe, boosted(sr.AudioData(b"".join(chunks), source.SAMPLE_RATE, source.SAMPLE_WIDTH)))
     _levels.extend(turn.levels)
+    he_speaks = False
     return None
 
 
@@ -99,32 +116,41 @@ def _sureness(d):
     return sum(scores) / len(scores) if scores else -9
 
 
+def boosted(audio):
+    """A quiet voice made louder for the recogniser."""
+    import audioop
+    import speech_recognition as sr
+
+    raw = audio.get_raw_data()
+    rms = audioop.rms(raw, audio.sample_width)
+    if not 5 < rms < 1500:
+        return audio
+    return sr.AudioData(audioop.mul(raw, audio.sample_width, min(3.0, 2000.0 / max(rms, 60))), audio.sample_rate, audio.sample_width)
+
+
 def transcribe(audio):
+    if getattr(audio, "early", None) is not None:
+        return audio.early.result(timeout=25)
     return transcribe_wav(audio.get_wav_data(convert_rate=16000, convert_width=2))
 
 
 def transcribe_wav(wav):
     """His words, "" when there were none, or None when no service could be reached.
 
-    Google's free recogniser goes first. Groq Whisper allows only 100 requests a day on the free plan, so it is kept for
-    when Google fails, and for a second opinion at most once a minute when Google makes out no words."""
-    global _second_opinion_at
+    Google's free recogniser goes first. Groq Whisper is only for when Google fails: it allows few requests a day on the
+    free plan, and it invents sentences when it is given noise."""
     try:
         text = _google(wav)
     except Exception as e:
         print(f"[COSMOS EARS]: Google unavailable ({e}); trying Whisper", flush=True)
         return _whisper(wav)
-    # Whisper invents sentences for long stretches of noise, so it is asked only about short ones
-    if not text and len(wav) < 8 * 32000 and time.monotonic() >= _second_opinion_at:
-        _second_opinion_at = time.monotonic() + 60
-        text = _whisper(wav) or ""
     print(f"[COSMOS EARS]: {len(wav) / 32000:.1f}s of sound -> {text!r}", flush=True)
     return text
 
 
-_second_opinion_at = 0.0
 _whisper_free_at = {}     # model -> when its daily or minute limit lets us ask again
-_pool = ThreadPoolExecutor(4)
+_pool = ThreadPoolExecutor(6)
+_early_pool = ThreadPoolExecutor(3)
 
 
 def _google(wav):

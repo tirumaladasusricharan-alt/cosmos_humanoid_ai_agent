@@ -127,6 +127,9 @@
   css.textContent = `
     #cosmos-human-face { position: absolute; inset: 0; overflow: hidden; pointer-events: none; z-index: 1;
       background: radial-gradient(60vmax 60vmax at var(--x, 50%) 36%, #b59a80 0%, #8a705a 38%, #4d3c30 72%, #2b211b 100%); }
+    #cosmos-deaf { position: fixed; left: 50%; top: 72px; transform: translateX(-50%); z-index: 60; width: max-content; max-width: 88vw; padding: 13px 20px; border: 0; border-radius: 12px; background: #ffd27a; color: #2b211b; font: 600 16px system-ui, sans-serif; cursor: pointer; }
+    #cosmos-deaf[hidden] { display: none; }
+    #cosmos-deaf:focus-visible { outline: 3px solid #fff; outline-offset: 2px; }
     #cosmos-human-face canvas { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
     #cosmos-self-view { position: absolute; left: 22px; top: 116px; width: 168px; border-radius: 12px; transform: scaleX(-1); z-index: 2;
       border: 1px solid rgba(255, 232, 205, 0.35); box-shadow: 0 8px 24px rgba(20, 12, 8, 0.4); pointer-events: none; }
@@ -366,7 +369,7 @@
     if (!sp) { talk = null; return null; }
     const t0 = at - sp.pos * 1000;
     if (!talk || talk.id !== sp.id) { talk = prepare(sp); talk.t0 = t0; }
-    else talk.t0 += (t0 - talk.t0) * 0.05;
+    else talk.t0 += (t0 - talk.t0) * 0.015;       // the server's clock arrives with a jitter that her lips must not follow
     const t = (now - talk.t0) / 1000;
     while (talk.i < talk.words.length - 1 && t >= talk.words[talk.i + 1].t) talk.i++;
     const w = talk.words[talk.i], next = talk.words[talk.i + 1];
@@ -386,6 +389,12 @@
     return a;
   }, []);
   let guess = null;
+  // with the microphone off she cannot hear him, and that must be impossible to miss
+  const deafNote = document.createElement("button");
+  deafNote.id = "cosmos-deaf"; deafNote.type = "button"; deafNote.hidden = true;
+  deafNote.textContent = "Microphone is off. Tap here to talk to me.";
+  deafNote.onclick = () => { deafNote.hidden = true; fetch("/api/mic_toggle", { method: "POST" }).catch(() => {}); };
+  document.body.appendChild(deafNote);
   window.__cosmos_state_hook = d => {
     const now = performance.now();
     if (d.mode === "cloud") cloud(d, now);
@@ -394,6 +403,7 @@
       d.speech = { ...guess, pos: (now - guess.at) / 1000 };
     } else if (d.state !== "talking") guess = null;
     window.__cosmos_live = d; window.__cosmos_live_at = now;
+    deafNote.hidden = d.mic_enabled !== false;
   };
 
   // ---- cloud: this browser is her voice and her ears ----
@@ -458,6 +468,7 @@
 
   // The microphone is followed here and each complete turn goes to the server, which writes it down with Whisper.
   // This works the same in Chrome and Safari, on computers and phones.
+  let hisTurn = false;                                     // he is speaking right now (cloud)
   let hearing = null, opening = false, refused = false;
   const TAP = `registerProcessor("tap", class extends AudioWorkletProcessor {
     constructor() { super(); this.b = new Float32Array(1024); this.n = 0; }
@@ -465,7 +476,7 @@
   })`;
   function deaf() {
     if (!hearing) return;
-    hearing.stream.getTracks().forEach(t => t.stop()); hearing.ctx.close(); hearing = null;
+    hisTurn = false; hearing.stream.getTracks().forEach(t => t.stop()); hearing.ctx.close(); hearing = null;
   }
   async function ears(on) {
     if (!on) { deaf(); return; }
@@ -492,7 +503,7 @@
       const order = [...levels].sort((a, b) => a - b), noise = levels.length ? order[levels.length / 6 | 0] : 0.003;
       const usual = levels.length ? order[levels.length * 0.8 | 0] : 0.003;       // a room with a television is never quiet: he has to stand out from it
       if (!his || level < 4 * noise) { levels.push(level); if (levels.length > 8 / dt) levels.shift(); }
-      chunks.push(data);
+      chunks.push(data); hisTurn = his;
       if (!his) {
         const her = !!(line && line.at);                   // over her voice he must be clearer, and for longer
         voice = level > Math.max(her ? 0.02 : 0.008, noise * (her ? 4 : 2.5), usual * 1.25) ? voice + dt : Math.max(0, voice - dt);
@@ -601,7 +612,7 @@
     }
 
     if (video) {
-      video.draw(now, dt, { talk: said ? talk : null, t: said ? (now - talk.t0) / 1000 : 0, feel: said && said.span.feel, mid, ground, still: calm.matches });
+      video.draw(now, dt, { talk: said ? talk : null, t: said ? (now - talk.t0) / 1000 : 0, feel: said && said.span.feel, hearing: served && !!(window.__cosmos_live.hearing || hisTurn), mid, ground, still: calm.matches });
       return;
     }
     const talking = !!said, listening = !talking && st === "listening", thinking = !talking && !listening && st === "talking";

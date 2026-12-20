@@ -12,6 +12,7 @@ import edge_tts
 import pygame
 
 VOICE = "en-US-AvaNeural"
+VOICE_TELUGU = "en-US-AvaMultilingualNeural"
 RATE = "+0%"
 PITCH = "+0Hz"
 VOICE_VOLUME = "+100%"
@@ -24,6 +25,7 @@ _synthesis_executor = ThreadPoolExecutor(max_workers=3)
 # What she is saying right now, for the face (word timing) and for interruption (loudness)
 _STEP = 0.02
 _stop = threading.Event()
+waiting_since = 0.0       # when he finished speaking, to log how long he waited for her
 _speech = {"id": 0, "started": 0.0, "active": False, "text": "", "words": [], "levels": [], "sound": ""}
 
 
@@ -135,11 +137,8 @@ class _Speech(BytesIO):
 
 
 def _voice_for(text):
-    try:
-        from cosmos_telugu_voice import detect_language_and_select_voice
-        return detect_language_and_select_voice(text)
-    except Exception:
-        return VOICE
+    """She is one person: the same woman's voice, in the edition that can read Telugu when there is Telugu in the text."""
+    return VOICE_TELUGU if re.search(r"[\u0c00-\u0c7f]", text) else VOICE
 
 
 def in_pieces(text):
@@ -151,8 +150,8 @@ def in_pieces(text):
         else:
             pieces.append(s)
     first = pieces[0].split()
-    if len(first) > 14:                # a long first sentence starts with its first clause
-        cut = next((i + 1 for i, w in enumerate(first) if i >= 4 and w.endswith(",") and len(first) - i > 4), 0)
+    if len(first) > 9:                 # a long first sentence starts with its first clause
+        cut = next((i + 1 for i, w in enumerate(first) if i >= 2 and re.search(r"[,;:—–-]$", w) and len(first) - i > 3), 0)
         if cut:
             pieces[:1] = [" ".join(first[:cut]), " ".join(first[cut:])]
     return pieces
@@ -165,6 +164,15 @@ def synthesize_pieces(text):
 
 
 async def _synthesize(text, voice=None):
+    try:
+        return await _synthesize_once(text, voice)
+    except Exception as e:
+        print(f"[COSMOS VOICE]: {type(e).__name__}; trying once more", flush=True)
+        await asyncio.sleep(0.4)
+        return await _synthesize_once(text, voice)
+
+
+async def _synthesize_once(text, voice=None):
     audio = _Speech()
     voice_to_use = voice or _voice_for(text)
     communicator = edge_tts.Communicate(
@@ -210,6 +218,7 @@ def _synthesize_and_load(text):
 
 def _speak_with_edge_tts(text, prepared_audio=None):
     """Says the first piece as soon as it is ready while the rest is still being made."""
+    global waiting_since
     if prepared_audio is not None:
         pieces = [(text, prepared_audio)]
         prepared_audio.result()                # holds the playback lock already
@@ -235,6 +244,9 @@ def _speak_with_edge_tts(text, prepared_audio=None):
             pygame.mixer.music.set_volume(1.0)
             pygame.mixer.music.play()
             _begin(piece, list(audio.words), levels, sound)
+            if waiting_since:
+                print(f"[COSMOS TIMING]: her voice started {time.monotonic() - waiting_since:.2f}s after his turn ended", flush=True)
+                waiting_since = 0.0
             # the recording ends with a second of silence: between two pieces a breath is enough
             end = audio.words[-1][0] + audio.words[-1][1] + 0.4 if audio.words and n + 1 < len(pieces) else 1e9
             while pygame.mixer.music.get_busy() and time.monotonic() - _speech["started"] < end:
@@ -261,15 +273,8 @@ def cosmos_speak(text, prepared_audio=None):
         _speak_with_edge_tts(spoken_text, prepared_audio)
     except Exception as error:
         spoken_text = getattr(error, "unsaid", spoken_text)
-        print(f"[COSMOS VOICE ERROR] Edge TTS failed; using local speech: {error}")
-        import jarvis_voice
-
-        # no word timing from the local voice, so the face follows an estimate
-        _begin(spoken_text, [[round(i * 0.36, 2), 0.3, w] for i, w in enumerate(spoken_text.split())])
-        try:
-            jarvis_voice.speak(spoken_text)
-        finally:
-            _end()
+        # never a stranger's voice: without her own she stays silent, and her answer can be read in the chat
+        print(f"[COSMOS VOICE ERROR] Her voice could not be reached ({error}); unsaid: {spoken_text[:60]!r}", flush=True)
 
 
 def cosmos_vibe_check():

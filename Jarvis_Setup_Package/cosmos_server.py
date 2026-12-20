@@ -504,36 +504,9 @@ def extended_listener_worker():
                     # Keep mic capture 100% in RAM — clean uncorrupted audio stream directly to STT
                     wav_path = ""
 
-                    # Clean low-voice digital AGC pre-gain before STT (boosts quiet voice without clipping)
-                    try:
-                        raw_pcm = audio.get_raw_data()
-                        sample_width = audio.sample_width
-                        sample_rate = audio.sample_rate
-                        rms = 0
-                        try:
-                            import audioop
-                            rms = audioop.rms(raw_pcm, sample_width)
-                        except Exception:
-                            import struct
-                            count = len(raw_pcm) // 2
-                            if count > 0:
-                                shorts = struct.unpack(f"<{count}h", raw_pcm[:count*2])
-                                sum_squares = sum(s * s for s in shorts)
-                                rms = int((sum_squares / count) ** 0.5)
-                        if 5 < rms < 1500:
-                            gain = min(3.0, 2000.0 / max(rms, 60))
-                            try:
-                                import audioop
-                                boosted_pcm = audioop.mul(raw_pcm, sample_width, gain)
-                            except Exception:
-                                import struct
-                                count = len(raw_pcm) // 2
-                                shorts = struct.unpack(f"<{count}h", raw_pcm[:count*2])
-                                boosted_shorts = [max(-32768, min(32767, int(s * gain))) for s in shorts]
-                                boosted_pcm = struct.pack(f"<{count}h", *boosted_shorts)
-                            audio = sr.AudioData(boosted_pcm, sample_rate, sample_width)
-                    except Exception:
-                        pass
+                    heard_at = time.monotonic()
+                    if getattr(audio, "early", None) is None:
+                        audio = cosmos_ears.boosted(audio)
 
                     # Transcribe via Google STT (direct en-IN, with immediate fallback to te-IN for Telugu, then en-US)
                     query = ""
@@ -590,6 +563,8 @@ def extended_listener_worker():
                             print("[COSMOS WAKE]: User summoned COSMOS from sleep mode.", flush=True)
 
                     print(f"\n[BOSS VOICE DETECTED]: \"{query}\"", flush=True)
+                    print(f"[COSMOS TIMING]: words ready {time.monotonic() - heard_at:.2f}s after his turn ended", flush=True)
+                    cosmos_human_voice.waiting_since = heard_at
                     with state_lock:
                         last_transcript = query
                         current_state = "talking"
@@ -897,6 +872,7 @@ async def get_state():
         return {
             "state": effective_state,
             "speech": cosmos_human_voice.speech_state(),
+            "hearing": cosmos_ears.he_speaks,
             "embodiment": embodiment_state,
             "openher_feelings": openher_state,
             "mic_enabled": mic_enabled,
@@ -1180,7 +1156,20 @@ def initial_greeting_delayed():
     with state_lock:
         if not has_greeted_initial:
             has_greeted_initial = True
+    threading.Thread(target=warm_up, daemon=True).start()
     speak_cosmos("Namaste boss, welcome to your world again.")
+
+
+def warm_up():
+    """Loads everything an answer needs while she is greeting him, so that his first question is not the slow one."""
+    try:
+        started = time.monotonic()
+        jarvis_actions.try_action("are you there")
+        import cosmos_unified_mega_suite, cosmos_emotional_solace, cosmos_embodied_presence, jarvis_screen
+        jarvis_brain.think("Say hello in three words.", use_actions=False, remember=False)
+        print(f"[COSMOS TIMING]: warmed up in {time.monotonic() - started:.1f}s", flush=True)
+    except Exception as e:
+        print(f"[COSMOS WARM-UP NOTE]: {e}", flush=True)
 
 
 def main():
