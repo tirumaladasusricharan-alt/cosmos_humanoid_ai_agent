@@ -16,6 +16,8 @@ PATCHES = [
     ('{video:{facingMode:"user",width:320,height:240},audio:!0}', '{video:{facingMode:"user",width:{ideal:640},height:{ideal:480}}}'),
     ('const ae=await new Promise(be=>{try{E=URL', 'if(window.__cosmos_camera)return p("");const ae=await new Promise(be=>{try{E=URL'),
     ('content="width=device-width, initial-scale=1.0"', 'content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content"'),
+    # her film starts loading with the page
+    ('  <head>\n', '  <head>\n    <link rel="preload" href="humanoid/video-face.bin" as="fetch" crossorigin>\n'),
     ('  setInterval(() => {\n    const isCamOn', '  setInterval(() => {\n    if (window.__cosmos_camera) return;\n    const isCamOn'),
 ]
 

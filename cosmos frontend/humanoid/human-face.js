@@ -164,7 +164,11 @@
   document.head.appendChild(css);
   box.appendChild(cv);
   let video = null;                                // the filmed COSMOS takes over as soon as she has loaded
-  if (window.__cosmos_video) window.__cosmos_video(box).then(v => { video = window.__cosmos_film = v; cv.style.display = "none"; }, e => console.warn("[cosmos video]", e.message));
+  if (window.__cosmos_video) {
+    cv.style.display = "none";                     // the portrait is only for when the film cannot be shown, never a first glimpse
+    window.__cosmos_video(box).then(v => { video = window.__cosmos_film = v; box.firstElementChild.animate([{ opacity: 0 }, { opacity: 1 }], 350); },
+      e => { cv.style.display = ""; console.warn("[cosmos video]", e.message); });
+  }
 
   // ---- phone: the chat starts as a slim bar so that she is fully visible; a tap on the bar opens it ----
   addEventListener("load", () => {
