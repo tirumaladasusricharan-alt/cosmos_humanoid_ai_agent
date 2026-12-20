@@ -7,15 +7,15 @@ import threading
 import time
 from collections import deque
 
-import audioop
 import speech_recognition as sr
 
+import cosmos_ears
 import cosmos_human_voice as voice
 
-HOLD = 0.28        # seconds of his voice before she stops
+HOLD = 0.32        # seconds of his voice before she stops
 PREROLL = 1.2      # seconds kept from before that moment
 MARGIN = 2.2       # how far above her own echo he must be
-MIN_LEVEL = 140    # quietest microphone level that can count as speech
+MIN_LEVEL = 90     # quietest level in the range of speech that can count as speech
 
 
 class EchoGate:
@@ -29,6 +29,7 @@ class EchoGate:
 
     def begin(self):
         self.held = 0.0
+        self.noise = max(self.noise, cosmos_ears.room_level())      # the room as it has been in the last minutes
 
     def hear(self, mic, her, dt):
         speaking = her > 300
@@ -55,7 +56,7 @@ class _Session:
     def __init__(self, device_index):
         self.device_index = device_index
         self.done = threading.Event()
-        self.fired = False
+        self.fired = self.too_soon = False      # too_soon: she had hardly begun to speak
         self.chunks = deque()
         self.rate, self.width = 0, 2
         self.thread = threading.Thread(target=self._run, daemon=True)
@@ -77,7 +78,13 @@ class _Session:
                         continue
                     while len(self.chunks) * dt > PREROLL:
                         self.chunks.popleft()
-                    if _gate.hear(audioop.rms(data, mic.SAMPLE_WIDTH), voice.level_now(), dt):
+                    if _gate.hear(cosmos_ears.voice_level(data, mic.SAMPLE_WIDTH, mic.SAMPLE_RATE), voice.level_now(), dt):
+                        last = b"".join(list(self.chunks)[-int(0.6 / dt):])
+                        if cosmos_ears.voiced_seconds(last, mic.SAMPLE_WIDTH, mic.SAMPLE_RATE) < 0.16:
+                            _gate.held = 0.0                 # loud, but not a voice
+                            continue
+                        now = voice.speech_state()
+                        self.too_soon = not now or now["pos"] < 2
                         self.fired, fired_at = True, time.monotonic()
                         print("[COSMOS BARGE-IN]: Boss is speaking; stopping.", flush=True)
                         voice.stop_speaking()
@@ -103,11 +110,22 @@ def finish():
         return _session is not None
 
 
+def false_alarm():
+    """True once when the last interruption came before she had said much: without words from him, she says it again."""
+    global _too_soon
+    was, _too_soon = _too_soon, False
+    return was
+
+
+_too_soon = False
+
+
 def take():
     """What he said while interrupting, as sr.AudioData, or None. Ends the recording."""
-    global _session
+    global _session, _too_soon
     with _lock:
         s, _session = _session, None
+    _too_soon = bool(s and s.fired and s.too_soon)
     if not s:
         return None
     s.done.set()

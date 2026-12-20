@@ -120,6 +120,12 @@ def _finished(peeks):
     return len(done) > 1 and len(done) == len(peeks) and done[-1][1] != "" and done[-1][1].lower() == done[-2][1].lower() and done[-1][0] - done[-2][0] >= PEEK
 
 
+def room_level():
+    """How loud the room usually is, in the range of speech."""
+    ordered = sorted(_levels)
+    return ordered[int(len(ordered) * 0.8)] if len(ordered) > 20 else 20
+
+
 def listen(source, timeout, carry_on, already_talking=False):
     """One complete turn as sr.AudioData, or None. carry_on() is checked so she can stop listening when she must speak."""
     import speech_recognition as sr
@@ -182,6 +188,8 @@ def listen(source, timeout, carry_on, already_talking=False):
 def is_echo(heard, spoken):
     """True when what the microphone heard is a piece of her own sentence coming back from the speakers."""
     mine, hers = ([w for w in re.sub(r"[^\w\s]", " ", t.lower()).split()] for t in (heard, spoken))
+    if mine and set(mine) <= {"namaste", "నమస్తే", "boss", "బాస్"} and "namaste" in hers:      # her own greeting
+        return True
     if len(mine) < 2 or not hers:
         return False
     same = sum(b.size for b in difflib.SequenceMatcher(None, mine, hers, autojunk=False).get_matching_blocks() if b.size > 1)

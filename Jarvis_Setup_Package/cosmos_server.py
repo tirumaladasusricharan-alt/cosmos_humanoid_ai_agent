@@ -292,7 +292,7 @@ STOP_PHRASES = {"stop", "stop talking", "stop it", "ok stop", "okay stop", "cosm
 spoke_until = 0.0      # when she last finished speaking
 
 
-def speak_cosmos(text: str, full_chat_text: Optional[str] = None):
+def speak_cosmos(text: str, full_chat_text: Optional[str] = None, again: bool = False):
     """Speaks text while setting UI state to TALKING, routing dual-channel output, and locking hardware audio."""
     global current_state, last_response, spoke_until
     if not text:
@@ -317,7 +317,8 @@ def speak_cosmos(text: str, full_chat_text: Optional[str] = None):
     with state_lock:
         current_state = "talking"
         last_response = voice_to_speak
-    add_chat_message("bot", chat_display)
+    if not again:
+        add_chat_message("bot", chat_display)
     print(f"\n[COSMOS VOICE]: {voice_to_speak}", flush=True)
     try:
         if not is_muted and voice_to_speak:
@@ -448,6 +449,7 @@ def extended_listener_worker():
     recognizer.pause_threshold = 1.3
     recognizer.non_speaking_duration = 0.5
 
+    said_again = ""
     print(f"[COSMOS LISTENER]: Worker started with microphone device index={best_mic_idx} (high-sensitivity audio pipeline).", flush=True)
 
     while True:
@@ -496,6 +498,7 @@ def extended_listener_worker():
                     audio = cosmos_barge_in.join_audio(opening, audio)
                     if audio is None:
                         continue
+                    false_alarm = cosmos_barge_in.false_alarm()
                     speech_duration = max(0.5, time.time() - listen_start)
 
                     if not mic_enabled or not voice_ready_event.is_set():
@@ -527,6 +530,10 @@ def extended_listener_worker():
                         continue
 
                     if not query:
+                        if false_alarm and last_response and not is_sleeping and said_again != last_response:
+                            said_again = last_response
+                            print("[COSMOS BARGE-IN]: It was only the room; saying it again.", flush=True)
+                            speak_cosmos(last_response, again=True)
                         continue
 
                     # Her own voice from the speakers is not him talking
