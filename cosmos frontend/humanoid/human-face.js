@@ -306,7 +306,48 @@
       if (!next || next[0] - t - d > 0.1) track.push({ t: t + d + 0.09, l: 0.12, jaw: 0.8, wide: 0, teeth: 0, press: 0 });
       return { t, d, w, span: spans[k], stress, no: /^(no|not|never|don't|can't|won't|nothing|కాదు|లేదు)$/i.test(w) };
     });
+    if (sp.sound) listenTo(sp.sound, words, track);
     return { id: sp.id, t0: 0, words, track, i: 0, j: 0 };
+  }
+  // The spelling says which sounds come, her voice says when: inside each word, loud moments are vowels, hissing ones are
+  // s, sh, f or t, and quiet ones are closed lips. "sound" has two letters for every 20 ms: loudness and hiss, each 0 to 61.
+  function listenTo(sound, words, track) {
+    const num = c => c > 96 ? c - 61 : c > 64 ? c - 55 : c - 48, N = sound.length >> 1, loud = [], hiss = [];
+    for (let i = 0; i < N; i++) { loud.push(num(sound.charCodeAt(2 * i)) / 61); hiss.push(num(sound.charCodeAt(2 * i + 1)) / 61); }
+    const top = [...loud].sort((a, b) => b - a)[N / 12 | 0] || 1;
+    track.length = 0;
+    words.forEach((w, n) => {
+      const list = sounds(w.w), K = list.length, total = list.reduce((a, x) => a + x[1], 0);
+      const from = Math.max(0, Math.round(w.t * 50) - 1), next = words[n + 1], to = Math.min(N, Math.max(from + K, Math.round(Math.min(w.t + w.d + 0.04, next ? next.t + 0.02 : 1e9) * 50))), L = to - from;
+      const peak = Math.max(0.05, ...loud.slice(from, to));
+      const cost = list.map(([key]) => {                   // how badly each sound fits each moment, summed up
+        let s = 0; const out = [0];
+        for (let i = from; i < to; i++) {
+          const v = loud[i] / peak, h = hiss[i];
+          out.push(s += "aeiou".includes(key) ? 1 - v + 0.6 * h : "pb".includes(key) ? 1.3 * v : "szfjcxt".includes(key) ? 0.9 - 1.6 * h + 0.2 * v : key === "m" ? Math.abs(v - 0.45) : 0.35);
+        }
+        return out;
+      });
+      let best = [0], back = [];
+      for (let i = 1; i <= L; i++) best[i] = 1e9;
+      list.forEach(([, len], k) => {
+        const now = new Array(L + 1).fill(1e9), prev = new Array(L + 1).fill(0), ideal = Math.max(1, L * len / total);
+        for (let e = k + 1; e <= L; e++) for (let b = k; b < e; b++) {
+          const c = best[b] + cost[k][e] - cost[k][b] + 1.1 * (e - b - ideal) ** 2 / ideal;
+          if (c < now[e]) { now[e] = c; prev[e] = b; }
+        }
+        best = now; back.push(prev);
+      });
+      const cuts = [L]; for (let k = K - 1; k >= 0; k--) cuts.unshift(back[k][cuts[0]]);
+      list.forEach(([key], k) => {
+        const b = from + cuts[k], e = from + Math.max(cuts[k + 1], cuts[k] + 1), l = (e - b) / 50, [jaw, wide, teeth, press] = SHAPE[key];
+        const v = Math.max(0, ...loud.slice(b, e)) / top;
+        track.push({ t: (b + e) / 100, l, jaw: jaw * Math.min(1.15, 0.35 + 0.75 * v), wide, teeth, press });
+      });
+      for (let i = to; i < Math.min(N, next ? Math.round(next.t * 50) - 1 : N); i += 4)      // a real silence closes the lips
+        if (loud[i] < 0.2 * top) track.push({ t: i / 50 + 0.04, l: 0.1, jaw: 0.3, wide: 0, teeth: 0, press: 0 });
+    });
+    track.sort((a, b) => a.t - b.t);
   }
   // Lips blend neighbouring sounds, as muscles do: the heavy jaw follows syllables, the lips follow each sound,
   // and only m, b and p must really close.
@@ -357,24 +398,27 @@
 
   // ---- cloud: this browser is her voice and her ears ----
   const sound = new Audio();
-  let line = null, heard = null, waiting = null;
-  function hush() {
+  let line = null, heard = null, waiting = null, reply = null, said = 0;
+  let clips = {};                                          // pieces of her reply, fetched before their turn comes
+  function quieten() {
     sound.pause(); if (window.speechSynthesis) speechSynthesis.cancel();
     line = waiting = null;
     if (window.__cosmos_live) window.__cosmos_live.speech = null;
   }
-  sound.onended = hush;
+  function hush() { quieten(); said = Infinity; }          // he interrupts: the rest stays unsaid
+  function go() { if (!line && !waiting && reply && reply.pieces[said]) begin(reply.pieces[said++]); }
+  sound.onended = () => { if (line && !line.own) { quieten(); go(); } };
   function begin(u) {
-    hush();
-    const mine = line = { id: u.id, text: u.text, words: u.words.length ? u.words : estimate(u.text), own: !u.audio, at: 0 };
+    quieten();
+    const mine = line = { id: u.id, text: u.text, sound: u.words.length ? u.sound : "", words: u.words.length ? u.words : estimate(u.text), own: !u.audio, at: 0 };
     if (u.audio) {
-      sound.src = "/api/voice/" + u.id;
+      sound.src = clips[u.id] || "/api/voice/" + u.id;
       sound.play().then(() => { if (line === mine) mine.at = performance.now(); })
         .catch(e => { if (line === mine) { line = null; if (e.name === "NotAllowedError") waiting = u; } });   // the browser wants a click first
     } else if (window.speechSynthesis) {
       const s = new SpeechSynthesisUtterance(u.text);
       s.onstart = () => { mine.at = performance.now(); };
-      s.onend = s.onerror = () => { if (line === mine) line = null; };
+      s.onend = s.onerror = () => { if (line === mine) { line = null; go(); } };
       speechSynthesis.speak(s);
     } else line = null;
   }
@@ -391,12 +435,24 @@
   let awake = null;
   function cloud(d, now) {
     const u = d.utterance;
-    if (heard === null) heard = u ? u.id : "";            // a line from before this page opened stays unsaid
-    else if (u && u.id !== heard) { heard = u.id; begin(u); }
+    if (heard === null) { heard = u ? u.id : ""; said = Infinity; }            // a line from before this page opened stays unsaid
+    else if (u && u.id !== heard) { heard = u.id; quieten(); said = 0; Object.values(clips).forEach(c => c && URL.revokeObjectURL(c)); clips = {}; }
+    reply = u;
+    // a recording ends with a second of silence: between two pieces a breath is enough
+    if (line && line.at && !line.own && reply && reply.pieces[said]) {
+      const w = line.words[line.words.length - 1];
+      if (w && sound.currentTime > w[0] + w[1] + 0.35) quieten();
+    }
+    go();
+    if (reply) for (const p of reply.pieces.slice(said, said + 2)) if (p.audio && !(p.id in clips)) {
+      clips[p.id] = "";
+      const mine = clips;
+      fetch("/api/voice/" + p.id).then(r => r.ok ? r.blob() : null).then(b => { if (b && mine === clips) clips[p.id] = URL.createObjectURL(b); }, () => {});
+    }
     if (line && line.at) {
       d.state = "talking";
-      d.speech = { id: line.id, text: line.text, words: line.words, pos: line.own ? (now - line.at) / 1000 : sound.currentTime };
-    } else if (d.busy || line) d.state = "talking";       // thinking
+      d.speech = { id: line.id, text: line.text, words: line.words, sound: line.sound, pos: line.own ? (now - line.at) / 1000 : sound.currentTime };
+    } else if (d.busy || line || (reply && reply.more && said < Infinity)) d.state = "talking";       // thinking
     ears(d.mic_enabled);
   }
 
@@ -427,10 +483,10 @@
     } catch (e) { if (e.name === "NotAllowedError" || e.name === "NotFoundError") refused = true; console.warn("[cosmos ears]", e.name, e.message); }
     opening = false;
   }
-  // whose turn is it? It starts after a moment of voice and ends after 0.9 s of quiet, measured against the room's own noise
+  // whose turn is it? It starts after a moment of voice and ends after 0.75 s of quiet, measured against the room's own noise
   function follow(rate) {
     const dt = 1024 / rate, levels = [];
-    let chunks = [], voice = 0, quiet = 0, his = false;
+    let chunks = [], voice = 0, quiet = 0, his = false, loud = [];
     return ({ data }) => {
       const level = Math.sqrt(data.reduce((a, v) => a + v * v, 0) / data.length);
       const noise = levels.length ? [...levels].sort((a, b) => a - b)[levels.length / 6 | 0] : 0.003;
@@ -441,10 +497,12 @@
         voice = level > Math.max(her ? 0.02 : 0.008, noise * (her ? 4 : 2.5)) ? voice + dt : Math.max(0, voice - dt);
         while (chunks.length * dt > 0.8) chunks.shift();
         if (voice < (her ? 0.3 : 0.12)) return;
-        his = true; quiet = 0; if (her) hush();
+        his = true; quiet = 0; loud = []; if (her) hush();
       }
-      quiet = level > Math.max(0.006, noise * 1.8) ? 0 : quiet + dt;
-      if (quiet < 0.9 && chunks.length * dt < 30) return;
+      loud.push(level); if (loud.length > 4 / dt) loud.shift();       // a television further away must not keep his turn open
+      const own = loud.length * dt > 0.4 ? 0.2 * [...loud].sort((a, b) => a - b)[loud.length * 0.9 | 0] : 0;
+      quiet = level > Math.max(0.006, noise * 1.8, own) ? 0 : quiet + dt;
+      if (quiet < 0.75 && chunks.length * dt < 30) return;
       const turn = chunks; chunks = []; his = false; voice = 0;
       fetch("/api/hear", { method: "POST", headers: { "Content-Type": "audio/wav" }, body: wav(turn, rate) }).catch(() => {});
     };

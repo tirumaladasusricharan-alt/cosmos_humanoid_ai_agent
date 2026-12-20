@@ -10,10 +10,10 @@ import time
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 
-END_SILENCE = 0.9     # seconds of quiet that end his turn
+END_SILENCE = 0.75    # seconds of quiet that end his turn
 START_SPEECH = 0.12   # seconds of voice that begin it
 PREROLL = 0.5
-MAX_TURN = 60
+MAX_TURN = 30
 WHISPER = ("whisper-large-v3-turbo", "whisper-large-v3")
 
 
@@ -25,6 +25,7 @@ class TurnTaker:
         self.levels = deque(levels, maxlen=max(10, int(8 / dt)))
         self.voice = self.silence = 0.0
         self.talking = False
+        self.his = deque(maxlen=int(4 / dt))      # how loud he has been in the last seconds of his turn
 
     def noise(self):
         ordered = sorted(self.levels)
@@ -39,6 +40,10 @@ class TurnTaker:
             if self.voice >= START_SPEECH:
                 self.talking, self.silence = True, 0.0
             return "talking" if self.talking else "quiet"
+        # A television or people further away are quieter than he is: they must not keep his turn open
+        self.his.append(level)
+        if len(self.his) * self.dt > 0.4:
+            keep = max(keep, 0.2 * sorted(self.his)[int(len(self.his) * 0.9)])
         self.silence = 0.0 if level > keep else self.silence + self.dt
         return "done" if self.silence >= END_SILENCE else "talking"
 

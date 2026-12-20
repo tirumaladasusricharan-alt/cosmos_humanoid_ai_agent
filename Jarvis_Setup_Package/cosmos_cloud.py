@@ -31,8 +31,10 @@ import jarvis_brain
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 lock = threading.Lock()
 messages = [{"id": 1, "sender": "bot", "text": "Namaste Boss! Online and ready for your commands."}]
-utterance = None          # what the browser should play: {id, text, words, audio}
-audio = b""
+# What the browser should play: {id, text, more, pieces: [{id, text, words, sound, audio}]}. Her first sentence is there
+# at once, the rest follows while she is speaking; "more" is true until the last piece has arrived.
+utterance = None
+clips = {}                # piece id -> mp3
 turn = 0                  # a newer question cancels an older answer
 busy = False
 mic_enabled = True
@@ -104,23 +106,35 @@ def add_message(sender, text):
 
 
 def say(text, mine=None):
-    """Turn a line into voice and hand it to the browser, unless a newer question has arrived."""
-    global utterance, audio, quiet_at
+    """Turn a line into voice and hand it to the browser piece by piece, unless a newer question has arrived."""
+    global utterance, quiet_at
     spoken = cosmos_human_voice.humanize_spoken_text(text)
-    try:
-        sound = asyncio.run(asyncio.wait_for(cosmos_human_voice._synthesize(spoken), 25))
-        data, words = sound.getvalue(), list(sound.words)
-    except Exception as e:
-        print(f"[COSMOS VOICE]: {e}; the browser will use its own voice", flush=True)
-        data, words = b"", []
-    with lock:
-        if mine is not None and mine != turn:
-            return
-        add_message("bot", text)
-        audio = data
-        utterance = {"id": f"{started}-{messages[-1]['id']}", "text": spoken, "words": words, "audio": bool(data)}
-        length = words[-1][0] + words[-1][1] if words else len(spoken.split()) * 0.4
-        quiet_at = time.monotonic() + length + 1.5
+    reply = None
+    made = cosmos_human_voice.synthesize_pieces(spoken)
+    for n, (part, sound) in enumerate(made):
+        try:
+            sound = sound.result()
+            data, words = sound.getvalue(), list(sound.words)
+            cosmos_human_voice._init_audio()
+            shape = cosmos_human_voice._measure(sound)[1]
+        except Exception as e:
+            print(f"[COSMOS VOICE]: {e}; the browser will use its own voice", flush=True)
+            data, words, shape = b"", [], ""
+        with lock:
+            if (mine is not None and mine != turn) or (reply and utterance is not reply):
+                for _, rest in made:
+                    rest.cancel()
+                return
+            if not reply:
+                add_message("bot", text)
+                clips.clear()
+                reply = utterance = {"id": f"{started}-{messages[-1]['id']}", "text": spoken, "pieces": [], "more": True}
+                quiet_at = time.monotonic() + 1.5
+            piece = f"{reply['id']}-{n}"
+            clips[piece] = data
+            reply["pieces"].append({"id": piece, "text": part, "words": words, "sound": shape, "audio": bool(data)})
+            reply["more"] = n + 1 < len(made)
+            quiet_at += words[-1][0] + words[-1][1] + 0.4 if words else len(part.split()) * 0.4
 
 
 def answer(query, mine):
@@ -182,7 +196,8 @@ def state():
 
 @app.get("/api/voice/{utterance_id}")
 def voice(utterance_id: str):
-    if not utterance or utterance["id"] != utterance_id or not audio:
+    audio = clips.get(utterance_id)
+    if not audio:
         return Response(status_code=404)
     return Response(audio, media_type="audio/mpeg", headers={"Cache-Control": "no-store"})
 

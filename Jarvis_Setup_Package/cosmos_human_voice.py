@@ -19,12 +19,12 @@ WINDOWS_VOLUME_BOOST = 1.0
 MAX_WINDOWS_VOLUME = 0xFFFF
 
 _playback_lock = threading.Lock()
-_synthesis_executor = ThreadPoolExecutor(max_workers=2)
+_synthesis_executor = ThreadPoolExecutor(max_workers=3)
 
 # What she is saying right now, for the face (word timing) and for interruption (loudness)
 _STEP = 0.02
 _stop = threading.Event()
-_speech = {"id": 0, "started": 0.0, "active": False, "text": "", "words": [], "levels": []}
+_speech = {"id": 0, "started": 0.0, "active": False, "text": "", "words": [], "levels": [], "sound": ""}
 
 
 def speech_state():
@@ -32,7 +32,7 @@ def speech_state():
     s = _speech
     if not s["active"]:
         return None
-    return {"id": s["id"], "pos": round(time.monotonic() - s["started"], 3), "text": s["text"], "words": s["words"]}
+    return {"id": s["id"], "pos": round(time.monotonic() - s["started"], 3), "text": s["text"], "words": s["words"], "sound": s["sound"]}
 
 
 def level_now():
@@ -54,23 +54,35 @@ def stop_speaking():
         pass
 
 
+_DIGITS = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+
+
 def _measure(audio):
-    """Her loudness every 20 ms."""
+    """Her loudness every 20 ms, and for her lips the same with the hiss of s, f and t: two letters for each 20 ms."""
     try:
         import audioop
         rate, size, channels = pygame.mixer.get_init()
         raw = pygame.mixer.Sound(BytesIO(audio.getvalue())).get_raw()
         width = abs(size) // 8
         n = int(rate * _STEP) * channels * width
-        return [audioop.rms(raw[i:i + n], width) for i in range(0, len(raw) - n, n)]
-    except Exception:
-        return []
+        parts = [raw[i:i + n] for i in range(0, len(raw) - n, n)]
+        levels = [audioop.rms(p, width) for p in parts]
+        top = max(levels, default=0) or 1
+        sound = []
+        for p, v in zip(parts, levels):
+            one = audioop.tomono(p, width, 1, 0) if channels == 2 else p
+            hiss = audioop.cross(one, width) / (rate * _STEP) if v > top * 0.015 else 0
+            sound.append(_DIGITS[round(61 * v / top)] + _DIGITS[min(61, round(61 * hiss / 0.5))])
+        return levels, "".join(sound)
+    except Exception as e:
+        print(f"[COSMOS VOICE]: her voice could not be measured for the lips: {e}", flush=True)
+        return [], ""
 
 
-def _begin(text, words, levels=()):
+def _begin(text, words, levels=(), sound=""):
     global _speech
     _speech = {"id": _speech["id"] + 1, "started": time.monotonic() + 0.08, "active": True, "text": text,
-               "words": words, "levels": list(levels)}
+               "words": words, "levels": list(levels), "sound": sound}
 
 
 def _end():
@@ -122,14 +134,39 @@ class _Speech(BytesIO):
     words = ()
 
 
-async def _synthesize(text):
-    audio = _Speech()
-    voice_to_use = VOICE
+def _voice_for(text):
     try:
         from cosmos_telugu_voice import detect_language_and_select_voice
-        voice_to_use = detect_language_and_select_voice(text)
+        return detect_language_and_select_voice(text)
     except Exception:
-        pass
+        return VOICE
+
+
+def in_pieces(text):
+    """A short first piece that is ready quickly, then the rest in larger ones."""
+    pieces = []
+    for s in re.split(r"(?<=[.!?।])\s+", text):
+        if pieces and (len(pieces[-1].split()) < 3 or len(pieces) > 1 and len((pieces[-1] + s).split()) <= 32):
+            pieces[-1] += " " + s
+        else:
+            pieces.append(s)
+    first = pieces[0].split()
+    if len(first) > 14:                # a long first sentence starts with its first clause
+        cut = next((i + 1 for i, w in enumerate(first) if i >= 4 and w.endswith(",") and len(first) - i > 4), 0)
+        if cut:
+            pieces[:1] = [" ".join(first[:cut]), " ".join(first[cut:])]
+    return pieces
+
+
+def synthesize_pieces(text):
+    """[(piece, future of its audio)], all made at the same time and with the same voice."""
+    voice = _voice_for(text)
+    return [(p, _synthesis_executor.submit(lambda p=p: asyncio.run(asyncio.wait_for(_synthesize(p, voice), 25)))) for p in in_pieces(text)]
+
+
+async def _synthesize(text, voice=None):
+    audio = _Speech()
+    voice_to_use = voice or _voice_for(text)
     communicator = edge_tts.Communicate(
         text,
         voice_to_use,
@@ -172,26 +209,41 @@ def _synthesize_and_load(text):
 
 
 def _speak_with_edge_tts(text, prepared_audio=None):
-    preloaded = prepared_audio is not None
-    if preloaded:
-        audio = prepared_audio.result()
+    """Says the first piece as soon as it is ready while the rest is still being made."""
+    if prepared_audio is not None:
+        pieces = [(text, prepared_audio)]
+        prepared_audio.result()                # holds the playback lock already
     else:
-        audio = asyncio.run(_synthesize(text))
+        pieces = synthesize_pieces(text)
+        pieces[0][1].result()
         _playback_lock.acquire()
 
     try:
         _init_audio()
-        if not preloaded:
-            pygame.mixer.music.load(audio, namehint="mp3")
-        levels = _measure(audio)
-        if _stop.is_set():
-            return
-        pygame.mixer.music.set_volume(1.0)
-        pygame.mixer.music.play()
-        _begin(text, list(audio.words), levels)
-        while pygame.mixer.music.get_busy():
-            time.sleep(0.02)
+        for n, (piece, made) in enumerate(pieces):
+            try:
+                audio = made.result()
+                if prepared_audio is None:
+                    audio.seek(0)
+                    pygame.mixer.music.load(audio, namehint="mp3")
+            except Exception as error:
+                error.unsaid = " ".join(p for p, _ in pieces[n:])
+                raise
+            levels, sound = _measure(audio)
+            if _stop.is_set():
+                return
+            pygame.mixer.music.set_volume(1.0)
+            pygame.mixer.music.play()
+            _begin(piece, list(audio.words), levels, sound)
+            # the recording ends with a second of silence: between two pieces a breath is enough
+            end = audio.words[-1][0] + audio.words[-1][1] + 0.4 if audio.words and n + 1 < len(pieces) else 1e9
+            while pygame.mixer.music.get_busy() and time.monotonic() - _speech["started"] < end:
+                time.sleep(0.02)
+            if _stop.is_set():
+                return
     finally:
+        for _, made in pieces:
+            made.cancel()
         _end()
         try:
             pygame.mixer.music.stop()
@@ -208,6 +260,7 @@ def cosmos_speak(text, prepared_audio=None):
     try:
         _speak_with_edge_tts(spoken_text, prepared_audio)
     except Exception as error:
+        spoken_text = getattr(error, "unsaid", spoken_text)
         print(f"[COSMOS VOICE ERROR] Edge TTS failed; using local speech: {error}")
         import jarvis_voice
 

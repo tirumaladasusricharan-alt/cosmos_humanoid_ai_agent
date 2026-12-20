@@ -1,5 +1,6 @@
-"""Turn a short video of COSMOS into humanoid/video-face.bin: her frames, where her face is in each one, and every
-filmed mouth shape cut out, so that the page can show real lips for each sound she says.
+"""Turn a short video of COSMOS into humanoid/video-face.bin: her frames, the tracked points of her lower face in each one,
+how those points move together when she opens or widens her mouth, and a few filmed mouths for the lips and teeth. The page
+bends her film with them, so lips, cheeks and jaw glide as one for every sound she says.
 
     python build_video_face.py clip.mp4 face_landmarker.task
 
@@ -17,12 +18,13 @@ from mediapipe.tasks.python import vision
 HERE = Path(__file__).resolve().parent
 OUT = [HERE / "humanoid/video-face.bin", HERE.parent / "Jarvis_Setup_Package/cosmos frontend/humanoid/video-face.bin"]
 FIRST = 96                      # from here on she faces the camera
-MOUTHS = range(86, 200)         # frames whose mouths are used for speech
-# which frames suit which moment (frame numbers of the clip)
-MOODS = {"idle": [197, 239], "talk": [148, 196], "low": [124, 146]}
+MOUTHS = [*range(97, 113), *range(124, 203)]     # frames whose lower faces are used for speech
+# which frames suit which moment (frame numbers of the clip); while nobody speaks she rests on one, and blinks through the other
+MOODS = {"talk": [152, 212], "low": [131, 147]}
+IDLE, BLINK = 214, 206
 X0, X1 = 160, 1040              # the part of the picture that moves; the rest is a still
-TILE = (240, 208)               # a cut-out mouth, in face space (100 units = half the distance between the eyes)
-COLS = 12
+TILE = (300, 250)               # a filmed mouth with its chin, in face space (the eyes are 200 units apart)
+COLS, KEEP = 4, 16
 WIDTH = 1112                    # the picture is used up to here, which leaves out the generator's logo in the corner
 RIGID = [33, 133, 263, 362, 168, 6, 197, 195, 5, 4, 1, 2, 98, 327, 234, 454, 127, 356, 10]     # points that speech does not move
 
@@ -63,12 +65,11 @@ w = np.array([1, 2, 1]) / 4                                                     
 to_face[1:-1] = sum(w[k] * to_face[k:n - 2 + k] for k in range(3))
 
 nose, chin = mean[2, 1], mean[152, 1]
-origin = (-TILE[0] / 2, nose - 14)
+origin = (-TILE[0] / 2, -90.0)
 print("mouth centre to nose", round(nose), "to chin", round(chin), "tile bottom", origin[1] + TILE[1])
 
 yy, xx = np.mgrid[0:TILE[1], 0:TILE[0]]
-ring = np.abs(np.hypot((xx - TILE[0] / 2) / 100, (yy + origin[1] - 8) / 72) - 1) < 0.14   # skin around the mouth, for matching the light
-ring &= yy + origin[1] < chin - 8
+ring = (np.abs(yy + origin[1] + 72) < 16) & (np.abs(xx - TILE[0] / 2) < 92)      # the cheeks where the two halves meet, for matching the light
 
 def cut(i):
     back = cv2.invertAffineTransform(np.vstack([to_face[i]])[:2].astype(np.float64))     # face -> picture
@@ -76,18 +77,53 @@ def cut(i):
     return cv2.warpAffine(frames[i], back @ shift, TILE, flags=cv2.INTER_CUBIC | cv2.WARP_INVERSE_MAP)
 
 light = np.array([cut(i)[ring].mean(0)[::-1] for i in range(n)])
-atlas = np.zeros((-(-len(MOUTHS) // COLS) * TILE[1], COLS * TILE[0], 3), np.uint8)
-mouths = []
-for k, i in enumerate(MOUTHS):
+
+# ---- the mesh: the tracked points below her eyes, and a fixed frame around her jaw and neck ----
+flat = np.array([m @ a[:, :2].T + a[:, 2] for m, a in zip(marks, to_face)])           # every frame in face space
+flat[1:-1] = sum(w[k] * flat[k:n - 2 + k] for k in range(3))
+gap = np.hypot(*(flat[:, 13] - flat[:, 14]).T) / 2                                    # how far her mouth is open, and how wide
+wide = np.hypot(*(flat[:, 61] - flat[:, 291]).T) / 2
+use = [v for v in range(468) if mean[v, 1] > -125]
+LX, TOP, LOW = 182, -135, 196
+edge = [(x, LOW) for x in np.linspace(-LX, LX, 9)] + [(x * LX, y) for x in (-1, 1) for y in np.linspace(TOP, LOW, 9)[:-1]] + [(x, TOP) for x in np.linspace(-LX, LX, 9)[1:-1]]
+points = np.concatenate([flat[:, use], np.repeat(np.array(edge)[None], n, 0)], 1)
+shape = points[max(MOUTHS, key=lambda i: gap[i])]                                     # triangles drawn on her widest open mouth
+sub = cv2.Subdiv2D((-400, -400, 800, 800))
+number = {}
+for k, (x, y) in enumerate(shape):
+    number[sub.insert((float(x), float(y)))] = k
+triangles = []
+for t in sub.getTriangleList():
+    ids = [number.get(sub.findNearest((float(t[c]), float(t[c + 1])))[0]) for c in (0, 2, 4)]
+    if None not in ids and len(set(ids)) == 3 and np.abs(t).max() < 300:
+        triangles.append(ids)
+
+# how every point moves with the opening and the width of her mouth, and with the turn of her head (seen in her nose)
+turn = flat[:, 1] - flat[MOUTHS, 1].mean(0)
+def features(i): return np.stack([np.ones(len(i)), gap[i], wide[i] - 60, gap[i] ** 2 / 10, turn[i, 0], turn[i, 1]], 1)
+F = features(np.array(MOUTHS))
+moves = np.linalg.solve(F.T @ F + np.diag([0, .5, .5, .5, 5, 5]), F.T @ points[MOUTHS].reshape(len(MOUTHS), -1))
+off = (F @ moves).reshape(len(MOUTHS), -1, 2) - points[MOUTHS]
+print("points", len(use), "+", len(edge), "triangles", len(triangles), "| model error", np.abs(off).mean().round(2), "lips", np.abs(off[:, [use.index(v) for v in (13, 14, 61, 291, 0, 17)]]).mean().round(2))
+print("opening", gap[MOUTHS].min().round(1), np.median(gap[MOUTHS]).round(1), gap[MOUTHS].max().round(1), "width", np.percentile(wide[MOUTHS], [0, 25, 50, 75, 100]).round(1))
+
+# the filmed mouths: as different from one another as possible
+place = np.stack([3.2 * np.sqrt(gap), 0.4 * wide], 1)
+kept = [min(MOUTHS, key=lambda i: gap[i])]
+while len(kept) < KEEP:
+    kept.append(max(MOUTHS, key=lambda i: min(np.hypot(*(place[i] - place[j])) for j in kept)))
+atlas = np.zeros((-(-KEEP // COLS) * TILE[1], COLS * TILE[0], 3), np.uint8)
+for k, i in enumerate(kept):
     y, x = divmod(k, COLS)
     atlas[y * TILE[1]:(y + 1) * TILE[1], x * TILE[0]:(x + 1) * TILE[0]] = cut(i)
-    m = marks[i] @ to_face[i][:, :2].T + to_face[i][:, 2]
-    mouths.append([round(float(v), 1) for v in (np.hypot(*(m[13] - m[14])) / 2, np.hypot(*(m[61] - m[291])) / 2, (m[61] + m[291])[1] / 2 - (m[0] + m[17])[1] / 2)] + [round(float(v), 1) for v in light[i]])
+mouths = [[round(float(v), 2) for v in (gap[i], wide[i], *light[i])] + [i] for i in kept]
+net = np.array(triangles, np.uint16).tobytes() + np.round(points[FIRST:] * 64).astype(np.int16).tobytes() + np.round(points[kept] * 64).astype(np.int16).tobytes()
+net += b"\0" * (-len(net) % 4) + moves.astype(np.float32).tobytes()
 
 still = np.median(np.array(frames[FIRST::6]), axis=0).astype(np.uint8)[:, :WIDTH]
-blobs = [webp(still, 80), webp(atlas, 86)] + [webp(frames[i][:, X0:X1], 74) for i in range(FIRST, n)]
-head = {"fps": fps, "size": [WIDTH, frames[0].shape[0]], "x": [X0, X1], "first": FIRST, "moods": MOODS, "tile": TILE, "cols": COLS, "origin": [float(o) for o in origin],
-        "chin": float(chin), "centre": [round(float(v)) for v in marks[150:].mean(0)[1]], "mouths": mouths, "lens": [len(b) for b in blobs],
+blobs = [webp(still, 80), webp(atlas, 90), net] + [webp(frames[i][:, X0:X1], 74) for i in range(FIRST, n)]
+head = {"fps": fps, "size": [WIDTH, frames[0].shape[0]], "x": [X0, X1], "first": FIRST, "moods": MOODS, "idle": IDLE, "blink": BLINK, "points": int(points.shape[1]), "triangles": len(triangles), "turn": [[round(float(v), 2) for v in t] for t in turn[FIRST:]], "tile": TILE, "cols": COLS, "origin": [float(o) for o in origin],
+        "centre": [round(float(v)) for v in marks[150:].mean(0)[1]], "mouths": mouths, "lens": [len(b) for b in blobs],
         "face": [[round(float(v), 5) for v in to_face[i].ravel()] + [round(float(v), 1) for v in light[i]] for i in range(FIRST, n)]}
 text = json.dumps(head, separators=(",", ":")).encode()
 data = struct.pack("<I", len(text)) + text + b"".join(blobs)
