@@ -20,7 +20,7 @@ PATCHES = [
 ]
 
 uri = "data:image/webp;base64," + base64.b64encode((HERE / "humanoid/cosmos-human-v1.webp").read_bytes()).decode()
-js = (HERE / "humanoid/human-face.js").read_text(encoding="utf-8").replace("__PORTRAIT__", uri)
+js = (HERE / "humanoid/video-face.js").read_text(encoding="utf-8") + (HERE / "humanoid/human-face.js").read_text(encoding="utf-8").replace("__PORTRAIT__", uri)
 block = f"{START}\n<script>\n{js}</script>\n{END}\n"
 
 for path in TARGETS:

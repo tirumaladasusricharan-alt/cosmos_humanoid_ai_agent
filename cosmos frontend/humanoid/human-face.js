@@ -160,6 +160,8 @@
     }`;
   document.head.appendChild(css);
   box.appendChild(cv);
+  let video = null;                                // the filmed COSMOS takes over as soon as she has loaded
+  if (window.__cosmos_video) window.__cosmos_video(box).then(v => { video = window.__cosmos_film = v; cv.style.display = "none"; }, e => console.warn("[cosmos video]", e.message));
 
   // ---- phone: the chat starts as a slim bar so that she is fully visible; a tap on the bar opens it ----
   addEventListener("load", () => {
@@ -504,7 +506,7 @@
       fig.parentElement.appendChild(box);
       restScene();
     }
-    if (!ready) return;
+    if (!ready && !video) return;
     const dt = Math.min(0.05, (now - last) / 1000); last = now;
     const chat = document.getElementById("cosmos-side-chat"), r = chat && chat.getBoundingClientRect();
     const room = r && r.width && r.left > innerWidth * 0.4 ? r.left : innerWidth;
@@ -515,8 +517,10 @@
     ground = ground === null ? floor : ground + (floor - ground) * Math.min(1, dt * 7);
     const k = Math.min(ground * 0.97 / (CROP - 60), phone.matches ? Math.max(innerWidth / 470, ground * 0.6 / (CROP - 60)) : 9) * (1 + breath);
     cv.style.transform = `translate(${mid - 432 * k}px, ${ground - CROP * k}px) scale(${k * W / cv.width})`;
+    if (!video) {
     const size = Math.round(Math.min(1.25, Math.max(0.7, k * Math.min(devicePixelRatio, 1.5))) * 8) / 8 * W;      // no more pixels than the screen shows
     if (cv.width !== size) { cv.width = size; cv.height = size * H / W; gl.viewport(0, 0, cv.width, cv.height); cv.style.transform = `translate(${mid - 432 * k}px, ${ground - CROP * k}px) scale(${k * W / cv.width})`; }
+    }
     box.style.setProperty("--x", mid + "px");
 
     const T = now / 1000, st = window.__cosmos_face_state || "idle", live = calm.matches ? 0 : 1;
@@ -536,6 +540,10 @@
       said = speech(now, demo.speech, demo.at);
     }
 
+    if (video) {
+      video.draw(now, dt, { talk: said ? talk : null, t: said ? (now - talk.t0) / 1000 : 0, feel: said && said.span.feel, mid, ground, still: calm.matches });
+      return;
+    }
     const talking = !!said, listening = !talking && st === "listening", thinking = !talking && !listening && st === "talking";
     const pose = POSE[talking ? said.span.feel : listening ? "listen" : thinking ? "muse" : "calm"];
     const want = k => pose[k] || 0, beat = talking ? said.beat : 0;
