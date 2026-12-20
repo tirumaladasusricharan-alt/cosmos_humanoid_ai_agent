@@ -188,7 +188,7 @@ def listen(source, timeout, carry_on, already_talking=False):
 def is_echo(heard, spoken):
     """True when what the microphone heard is a piece of her own sentence coming back from the speakers."""
     mine, hers = ([w for w in re.sub(r"[^\w\s]", " ", t.lower()).split()] for t in (heard, spoken))
-    if mine and set(mine) <= {"namaste", "నమస్తే", "boss", "బాస్"} and "namaste" in hers:      # her own greeting
+    if mine and set(heard.lower().strip(" .!,").split()) <= {"namaste", "నమస్తే", "boss", "బాస్"} and "namaste" in hers:      # her own greeting
         return True
     if len(mine) < 2 or not hers:
         return False
